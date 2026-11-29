@@ -53,6 +53,11 @@ def main():
     check("pysaga's default is Java's", DEFAULT_MAP == java_default, "%s, %s" % (DEFAULT_MAP, java_default))
     check("an environment named nothing plays it, by its name", plain.map_info()["name"] == DEFAULT_MAP,
           plain.map_info()["name"])
+    plain.set_map_source(GREENHAVEN)
+    check("a source set mid-episode leaves map_info the episode's", plain.map_info()["source"] == DEFAULT_MAP,
+          plain.map_info()["source"])
+    plain.reset(seed=1)
+    check("until the reset that plays it", plain.map_info()["source"] == GREENHAVEN, plain.map_info()["source"])
 
     env = SagaEnv(map_name=GREENHAVEN)
     info = env.get_env_info()

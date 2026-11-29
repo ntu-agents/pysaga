@@ -67,7 +67,7 @@ def record_header(path):
         def text():
             n = struct.unpack(">i", f.read(4))[0]
             return f.read(n).decode("utf-8")
-        if text() != "saga-states 2":
+        if text() not in ("saga-states 2", "saga-states 3"):
             raise SystemExit("%s is not a state record" % path)
         pairs = [(text(), text()) for _ in range(struct.unpack(">i", f.read(4))[0])]
         schema = struct.unpack(">i", f.read(4))[0]
@@ -150,11 +150,15 @@ def lag_arrays(tr):
     (frame_skip x 50 on a machine keeping up), -1 for a trajectory's first decision and where
     the recording has no times. late_label: 1 where the label's input was seen in an earlier
     window than the decision's, so the observation is newer than the state the player acted on.
+    input_source: what made the labelled input -- 0 pressed by the player, 1 steered by the game
+    toward the player's click, 2 a bot's policy -- or -1 where the label is no input of the
+    player's or the recording does not say (saga.sim.InputSource).
     """
     return dict(seen_distance=np.asarray(tr.seenDistance, dtype=np.int16),
                 diverged=np.asarray(tr.apart, dtype=np.int8),
                 elapsed_ms=np.asarray(tr.elapsedMs, dtype=np.int32),
-                late_label=np.asarray(tr.late, dtype=np.int8))
+                late_label=np.asarray(tr.late, dtype=np.int8),
+                input_source=np.asarray(tr.source, dtype=np.int8))
 
 
 class Pseudonyms:
@@ -215,6 +219,7 @@ def write_round(trajectories, counts, made, out, name, names):
                         fields=np.array(made["fields"], dtype=str),
                         seen_distance=cat("seen_distance"), diverged=cat("diverged"),
                         elapsed_ms=cat("elapsed_ms"), late_label=cat("late_label"),
+                        input_source=cat("input_source"),
                         terminals=terminals, timeouts=timeouts, episode=episode)
     meta = dict({k: v for k, v in made.items() if k != "fields"}, counts=counts, episodes=[
         dict(player=names.of(t["who"]), bot=t["bot"], type=t["type"], decisions=len(t["actions"]),
@@ -227,7 +232,11 @@ def write_round(trajectories, counts, made, out, name, names):
              # Real time: the decisions whose elapsed time is known, the longest, and the labels placed late
              decisions_with_elapsed_ms=int((t["elapsed_ms"] >= 0).sum()),
              max_elapsed_ms=int(t["elapsed_ms"].max(initial=-1)),
-             late_labels=int(t["late_label"].sum())) for t in trajectories])
+             late_labels=int(t["late_label"].sum()),
+             # What made the labels: pressed, steered toward a click, a bot's
+             inputs_pressed=int((t["input_source"] == 0).sum()),
+             inputs_from_click=int((t["input_source"] == 1).sum()),
+             inputs_from_bot=int((t["input_source"] == 2).sum())) for t in trajectories])
     (out / (name + ".json")).write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
     return meta
 
@@ -285,6 +294,13 @@ window than the decision's -- a second order given in one window, an input seen 
 episode's first decision -- so the observation is newer than the state the player acted on
 and may already show what the input did; drop those rows where that matters. Nothing else
 of the network is recorded: no round trips, no packet loss.
+
+input_source says what made each labelled input: 0 the player pressed it (a key, or the cast
+a mouse press makes at once), 1 the game steered it toward the player's click -- a walk to a
+clicked point, an attack on a clicked enemy, a walk to a shop -- 2 a bot's policy; -1 where
+the label is no input of the player's or the recording was made before sources were kept.
+The steered inputs are the game's code acting for the player, not the player's own presses:
+keep, condition on or drop them as a study needs.
 """
 
 

@@ -496,7 +496,7 @@ REPLAY_VERSION = 2
 
 def _map_entry(jenv):
     """The map of the episode a Java SagaEnv is in, as a replay file records it."""
-    return {"source": str(jenv.mapSource()), "seed": int(jenv.mapSeed()), "sim_hash": str(jenv.mapSimHash())}
+    return {"source": str(jenv.episodeMapSource()), "seed": int(jenv.mapSeed()), "sim_hash": str(jenv.mapSimHash())}
 
 
 def _map_texts(pairs):

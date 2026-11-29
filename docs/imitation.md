@@ -278,8 +278,17 @@ slow = d["seen_distance"] >= 4
 print(agreement[slow].mean(), agreement[(d["seen_distance"] >= 0) & ~slow].mean())
 ```
 
+One more array says what made each input:
+
+- `input_source` is 0 where the player pressed the labelled input (a key, or the cast a
+  mouse press makes at once), 1 where the game steered it toward the player's click (a
+  walk to a clicked point, an attack on a clicked enemy, a walk to a shop), 2 where a bot's
+  policy decided it, and -1 where the label is a no-op or the recording does not say. The
+  steered inputs are the game's code acting for the player, so a study of the players' own
+  play may want to drop or condition on them.
+
 A dataset played headlessly (`native`) has no network. Its `seen_distance` and `elapsed_ms`
-are -1 and its two flags 0 throughout.
+are -1, its two flags 0 and its `input_source` -1 throughout.
 `native` plays a duel on the basic kit, under line-of-sight observability and the ladder
 reward.
 

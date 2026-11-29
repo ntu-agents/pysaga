@@ -120,7 +120,10 @@ Every character occupies a numbered **slot** in the world. Slots matter for nami
 - **Where characters start.** In a duel, the two characters spawn at random walkable
   places 40 to 140 px apart. That is close enough for a random policy to land a first hit
   soon, which makes the damage reward discoverable. In the team modes, each team starts on
-  the spawn points the map gives that team.
+  the spawn points the map gives that team; a spawn point with no team serves no team there.
+  In Monster Attack the one team starts on any spawn point of the map, capture points
+  included, as in the game. A team the map gives no point to start at is refused when the
+  episode is reset, with its number, the mode and the map in the message.
 - **Domination.** A team captures a point when exactly one team has a living character
   within 30 px of it for 5 seconds without a break. If both teams stand on it, the count
   stops. Each point a team holds earns it 1 point per second.
@@ -765,6 +768,8 @@ does not know how many training steps have passed.
 
 You can also change the map between episodes yourself with
 `set_map_source(map_name, map_seed)`; the change takes effect at the next `reset()`.
+A map file that is edited on disk is read again at the next `reset()`, so the edited map
+plays without a call to `set_map_source`.
 `map_info()` describes the current episode's map (where it came from, its seed and its
 hash).
 
