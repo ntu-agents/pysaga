@@ -3,6 +3,74 @@
 What changed in each version of pySaga, newest first. A version's number is the game's
 it simulates.
 
+## 0.3.1645 (2026-12-02)
+
+### Added
+
+- Java is found on the PATH when `JAVA_HOME` names none and the system registers none:
+  a `java` of version 21 or newer there is used, and said once. When no Java is
+  found, the error names what was tried.
+- `python -m pysaga.epymarl` clones EPyMARL at a fixed commit (`--ref` names another; a fork given
+  by `--url` is cloned at its head). It says when a checkout is from before EPyMARL's own fix of its
+  run folder names, which `git pull` updates, and refuses such a checkout on Windows, where its run
+  cannot save a model.
+- `python -m pysaga.epymarl --needs` prints the pip specs an EPyMARL run needs, one a line.
+- The quickstart has a paragraph for Windows.
+
+- A recorded round's dataset names each episode's `input_delay` in its JSON: how many ticks ahead
+  that player's actions were sent, -1 for rounds recorded before it was kept. A player who comes
+  back at another delay starts a new episode.
+
+### Changed
+
+- `python -m pysaga.imitate lag-sweep` takes an argument that is an existing file as a policy file,
+  a path holding `:` included, and names it by its absolute path; anything else is a bot's name.
+- The default map Ravenford is renamed Stoneybridge: `map_name="Stoneybridge"`. The name
+  Ravenford is no longer found.
+- A Mega Monster is hit anywhere on its picture, twice its kind's size: a box or an area that
+  reaches any part of it hits it. Every other character is hit at its position as before.
+  Rounds played under this rule have `dynamics` 3.
+- A map's scatter stands an object on the cell it draws by its first cell that is no overhang
+  (a tree's trunk), keeps its body (every cell but its overhangs) inside the scatter's area, and
+  puts no cell of it on a cell a `path` layer painted last.
+- Sand grows nothing: a plant's foot never stands on it. The shipped maps Frostmere and Riftholm
+  changed with it, so their simHashes did.
+- A replay's map is written with every scatter as the objects it placed.
+- A recorded round's raw layer (`--raw`) is refused when its recording holds a header that is not
+  known to be free of players' names; the name in a `joined` header is replaced like the others.
+- A joining player's recording holds no tick from before the join: the ticks its world stepped
+  alone before the joining state arrived are left out.
+- A recorded round's dataset ends every episode at a gap in the round's ticks (a stretch the
+  recordings disagreed on, or a round left empty and entered again), as a timeout; episodes after
+  the gap begin anew.
+- In a checkout on Windows, the package finds its build through the `bash` the `PATH` names (Git
+  Bash's), or the one `SAGA_BASH` names, where it found the system's.
+- On Windows, a recorded round's dataset keeps its map of players' names readable by the
+  account alone.
+
+### Compatibility
+
+The rules are 3 (they were 2): a Mega Monster is hit anywhere on its picture. The state schema,
+the action space, the observation layout and the content tables are unchanged.
+
+- Trained policies load and run as before. A round with Mega Monsters (Monster Attack) plays
+  differently from the rounds they were trained on; a round without one steps as before.
+- Datasets: a round recorded before this version has `dynamics` 2, a round recorded from it on
+  has 3. `--dynamics` and `offline.load(dirs, dynamics={3})` choose by it.
+- Replays: a replay file reaches its recorded hash with the version that wrote it. Played with
+  this version, an episode in which a Mega Monster is hit may end on another hash, which is
+  said. A replay file that names the map Ravenford is no longer played.
+
+| | 0.3.1645 | 0.3.1384 |
+| --- | --- | --- |
+| Rules | **3** (changed) | 2 |
+| State schema | 1 | 1 |
+| Action space | 1 | 1 |
+| Observation layout | 32351223be38 | 32351223be38 |
+| Content tables | b6c1c95f0742 | b6c1c95f0742 |
+
+Its simulation is the game's 0.3.1644.
+
 ## 0.3.1384 (2026-11-29)
 
 ### Added

@@ -395,7 +395,7 @@ def confusion_top(conf, k=8):
 def write(out_dir, name, obj):
     p = pathlib.Path(out_dir)
     p.mkdir(parents=True, exist_ok=True)
-    (p / (name + ".json")).write_text(json.dumps(obj, indent=1, default=float) + "\n")
+    bridge.write_text(p / (name + ".json"), json.dumps(obj, indent=1, default=float) + "\n")
 
 
 def dagger(env, expert, opponent, data, rounds, episodes, seed, out_dir, name, pace=4, observability="full",
@@ -649,7 +649,7 @@ def main(argv=None):
     s.add_argument("--pace", type=int, help="ticks a decision, for a bot's name (a policy file plays at its own)")
     s.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
-    policy = a.policy if ":" in a.policy or not os.path.exists(a.policy) else "neural:" + a.policy
+    policy = bridge.policy_spec(a.policy, "neural:")
     env, _ = make_env(a.map, a.observability)
     recorded = recorded_delays(a.recorded, bots=a.with_bots) if a.recorded else None
     rows = lag_sweep(env, policy, a.opponent, delays=[int(x) for x in a.delays.split(",") if x != ""],

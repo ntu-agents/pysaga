@@ -307,7 +307,7 @@ class VecSagaEnv(object):
                "reward": self.reward_name, "zero_sum": self.zero_sum, "learner": getattr(self, "learner_name", None),
                "normalise": self.normalise}
         maps = _map_texts([(self._maps[w], self._vec.env(w)) for w in worlds])
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             json.dump({"format": "saga-replay", "version": REPLAY_VERSION, "env": env, "maps": maps,
                        "episodes": episodes}, f)
 

@@ -31,8 +31,15 @@ python -m pysaga.demo
 ```
 
 The demo plays an episode with random actions, rewinds it, and prints the build and an
-episode's state hash -- the same number on every computer running that build. If it
-cannot find Java, set `JAVA_HOME` to your Java 21 installation.
+episode's state hash -- the same number on every computer running that build. The package
+uses the Java that `JAVA_HOME` names, else the newest one macOS knows of, else the `java` on
+your PATH when it is Java 21 or newer. If it cannot find Java, it says what it tried: put
+Java 21 on your PATH or set `JAVA_HOME` to it.
+
+**On Windows** the steps are the same. Java 21 must be on the PATH (Adoptium's installer
+can add it) or named by `JAVA_HOME`. The commands in this guide are written for bash: in
+PowerShell or the Command Prompt, write a command that continues over several lines (each
+line but the last ending in `\`) as one line, without the `\`.
 
 ## 2. A first look at the environment
 
@@ -59,7 +66,7 @@ print("steps:", steps, "return:", round(total, 2), "stats:", env.get_stats())
 
 What it shows:
 
-- **The default game is a duel** on the map Ravenford, a warrior (agent 0) against a
+- **The default game is a duel** on the map Stoneybridge, a warrior (agent 0) against a
   magician (agent 1). `scripted={1: "melee"}` gives the magician to one of the game's
   own bots, so you control the warrior alone and `n_agents` is 1.
 - **Each decision**, an agent gets an observation of 293 numbers (itself, the other
@@ -85,18 +92,19 @@ EPyMARL is a framework of multi-agent RL algorithms (IPPO, MAPPO, QMIX and other
 the same folder, with the virtualenv still active:
 
 ```
-git clone https://github.com/uoe-agents/epymarl.git
 pip install torch sacred PyYAML gymnasium "setuptools<81"
 python -m pysaga.epymarl epymarl
 cd epymarl
 python -m pysaga.epymarl.check_vec_runner .
 ```
 
-`python -m pysaga.epymarl epymarl` registers Saga Online in that checkout, as the
-environment `saga` and a runner, `vec`, that steps many worlds in one process. It also
-writes `src/config/envs/saga.yaml`, the environment's settings, with a comment on every
-option. The last line checks the runner, and ends with `ALL PASS`. Run the registration
-again after upgrading the RL package.
+The first line installs what an EPyMARL run needs (`python -m pysaga.epymarl --needs`
+prints the list). `python -m pysaga.epymarl epymarl` clones EPyMARL with git into the
+folder `epymarl`, at the commit this package was tested with, and registers Saga Online
+there, as the environment `saga` and a runner, `vec`, that steps many worlds in one
+process. It also writes `src/config/envs/saga.yaml`, the environment's settings, with a
+comment on every option. The last line checks the runner, and ends with `ALL PASS`. Run
+the registration again after upgrading the RL package.
 
 ## 4. Train
 

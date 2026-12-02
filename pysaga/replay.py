@@ -38,7 +38,7 @@ TYPES = {0: "warrior", 1: "magician"}
 
 
 def load(path):
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         r = json.load(f)
     if "episodes" not in r:                   # the first format: one episode, no environment
         # It was recorded on Arcadia, the map the game shipped with until 2026 and no longer
@@ -95,7 +95,7 @@ def main():
         if entry["seed"] < 0 and entry["sim_hash"] in map_texts:
             path = os.path.join(tmp, entry["sim_hash"][:16] + ".json")
             if not os.path.exists(path):
-                with open(path, "w") as f:
+                with open(path, "w", encoding="utf-8", newline="\n") as f:
                     f.write(map_texts[entry["sim_hash"]])
             return path, "fixed"
         return entry["source"], (map_seed if entry["seed"] >= 0 else "fixed")
@@ -194,10 +194,10 @@ def main():
                 os.path.basename(args.replay), env_args.get("mode", "duel"), env_args.get("kit", "dealt"),
                 (", learner against " + ", ".join(bots)) if bots else "")),
             "episodes": episodes}
-    with open(os.path.join(HERE, "replay_viewer.html")) as f:
+    with open(os.path.join(HERE, "replay_viewer.html"), encoding="utf-8") as f:
         page = f.read()
     page = page.replace("/*__TITLE__*/", args.title).replace("/*__DATA__*/", json.dumps(data).replace("</", "<\\/"))
-    with open(args.out, "w") as f:
+    with open(args.out, "w", encoding="utf-8", newline="\n") as f:
         f.write(page)
     print("wrote %s (%d episodes, %d bytes)%s" % (args.out, len(episodes), os.path.getsize(args.out),
                                                   "" if not mismatch else "; %d episode(s) did not replay to the recorded hash" % mismatch))

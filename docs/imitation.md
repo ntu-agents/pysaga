@@ -116,7 +116,8 @@ python -m pysaga.imitate lag-sweep clone.policy --opponent kite --shadow melee \
     --delays 0,1,2,3,5 --recorded rounds/*.npz --episodes 200
 ```
 
-It prints the shares of episodes won, lost, drawn and timed out, the kills and deaths, the
+The first argument is a policy file, or a bot's name when no file of that name exists. It
+prints the shares of episodes won, lost, drawn and timed out, the kills and deaths, the
 agreement with the shadow, and how many ticks the policy's actions took to land. Both
 players are delayed unless you pass `--opponent-undelayed`.
 
@@ -188,8 +189,9 @@ solves that. The steps:
        env_args.map_name=/path/to/open60x50.json env_args.normalise=/path/to/melee.norm
    ```
 
-   It saves one checkpoint, `results/models/<run>/<step>/`. A map given as a path is
-   written into the run's folder name, so the step folder sits a few levels deeper. Look for the folder holding `agent.th`.
+   It saves one checkpoint, `results/models/<run>/<step>/`. A map given as a path is written
+   into the run's folder name with each character a folder name cannot hold made `_`. Look for
+   the folder holding `agent.th`.
 3. **Put the clone into it:**
 
    ```python
@@ -257,8 +259,9 @@ recorded play:
 
 - `seen_distance` is the lag of the input a decision is labelled with, in ticks of 50 ms.
   It counts from the state the player saw to the tick the input took effect, so it holds
-  the input delay and any wait on another player. It is 2 or 3 on a quiet link and larger
-  on a slow one, and -1 where the label is a no-op or the recording has no seen ticks.
+  the input delay and any wait on another player. On a quiet link it is the player's input
+  delay plus one or two (2 or 3 at the default delay of 1), larger on a slow one, and -1
+  where the label is a no-op or the recording has no seen ticks.
 - `diverged` is 1 where the player's own game had come apart from the round as recorded,
   so the player may have seen another picture than the observation.
 - `elapsed_ms` is real time. It is the milliseconds on the player's own machine between its
@@ -269,6 +272,17 @@ recorded play:
   example the second of two orders given within one decision. That observation is newer
   than what the player acted on and may already show the input's effect, so you may want
   to drop those rows.
+
+Each episode in the JSON file also names its player's `input_delay`: how many ticks ahead
+that player's actions were sent to the other players, a setting each player chooses (1 by
+default, at most 10). It is one value for the whole episode, since a player who comes back
+at another delay starts a new episode, and -1 for rounds recorded before it was kept. A
+player at a larger delay acted on older states, and their `seen_distance` is larger by as
+much.
+
+A recorded round's episodes also end at a gap in the round's ticks, a stretch the
+recordings disagreed on or a round left empty and entered again. Each episode open there
+ends as a timeout, and the episodes after the gap begin anew.
 
 For example, to compare a policy's agreement with the players on laggy and quiet decisions:
 

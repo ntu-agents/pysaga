@@ -1,9 +1,9 @@
 env: "saga"
 
 env_args:
-  # The map: a map of the game ("Ravenford"), a map file ("/path/map.json"), or
+  # The map: a map of the game ("Stoneybridge"), a map file ("/path/map.json"), or
   # one the generator makes ("gen:forest:trees=120", "@seed" optional).
-  map_name: "Ravenford"
+  map_name: "Stoneybridge"
   # How often the map changes: "fixed" (one map) or "episode" (a generated map for
   # every episode, its seed drawn from the episode's).
   map_seed: "fixed"

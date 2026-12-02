@@ -52,7 +52,7 @@ below. The map to make is described at the end, and how to answer after it.
 | `footbridge-ns` | yes | yes | a wooden footbridge over water, crossed north to south, its boards across the way and posts every three cells: paint it two cells wide, from shore to shore, or from a shore out into the water as a dock |
 | `cobbles` | yes | yes | grey cobblestones laid as a path or a yard over rock: on volcanic rock (lava-rock) or a cave floor |
 
-Nothing grows on `ice`, `cobbles`: a plant (`tree`, `oak`, `shrub`, `bush`, `flowers`, `pine`, `pine-large`, `maple`, `maple-large`, `dead-tree`, `dead-tree-large`) never stands on it, and a scatter of plants skips it; a crown may hang over it.
+Nothing grows on `sand`, `ice`, `cobbles`: a plant (`tree`, `oak`, `shrub`, `bush`, `flowers`, `pine`, `pine-large`, `maple`, `maple-large`, `dead-tree`, `dead-tree-large`) never stands on it, and a scatter of plants skips it; a crown may hang over it.
 
 A layer is a kind and exactly one shape:
 
@@ -120,7 +120,10 @@ shows the object under such a top.
 
 Many small objects at once: `{"scatter": "tree", "area": {"rect": [x, y, w, h]}, "permille": 150, "seed": 1}`
 places one on about 150 of every 1000 cells of the area (an ellipse or a polygon works too), skipping any
-cell where it would not fit and every cell next to a point; a `variant` makes them all of that variant. A
+cell where it would not fit and every cell next to a point; a `variant` makes them all of that variant.
+Each object stands by its trunk (its first cell that is no top) on the cell drawn, its crown rising from
+there; its body -- every cell but its tops -- stays within the area, its tops may hang out of it, and no
+cell of it, a crown neither, lies on a cell a `path` layer painted last, whatever its kind. A
 scatter never walls ground in: an object of it that would leave walkable cells no spawn can reach is left
 out, as few as open them, so a dense wood is safe.
 

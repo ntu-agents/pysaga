@@ -97,7 +97,7 @@ def load(dirs, type_=None, dynamics=None):
     for d in dirs:
         for f in sorted(glob.glob(os.path.join(d, "*.npz"))):
             z = np.load(f)
-            meta = json.load(open(f[:-4] + ".json"))
+            meta = json.load(open(f[:-4] + ".json", encoding="utf-8"))
             rates.setdefault(int(meta.get("frame_skip", 4)), []).append(f)
             layouts.setdefault(meta.get("layout", "unnamed"), []).append(f)
             ep = z["episode"]
@@ -261,7 +261,7 @@ def evaluate(policy, opponent="melee", episodes=200, seed=1000, observability="l
 
     In an environment of the policy file's own decision rate; a bot's name plays at
     frame_skip (4 if not given). A file asked to play at another rate is refused."""
-    spec = policy if not os.path.isfile(str(policy)) else "sample:" + os.path.abspath(policy)
+    spec = bridge.policy_spec(policy, "sample:")
     if os.path.isfile(str(policy)):
         # The file's rate as the game reads it (NeuralPolicy, the one reader of the format)
         bridge.start_jvm(None)

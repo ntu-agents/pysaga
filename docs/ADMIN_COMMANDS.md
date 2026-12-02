@@ -24,7 +24,7 @@ used by the test harness every day; the others were checked against the code onl
   sends its login session, and the game server asks the root server whose session it is. Nobody
   can join under another player's name, an administrator's included. Login sessions live
   in the root server's memory, so after the root server restarts, players must log in again before they can join a game. Until they do, a join
-  is refused with *The server could not confirm your login.*
+  is refused with *The server could not confirm the login. Please log in again.*
 - **How to send one.** Start a chat line with `/` in the lobby chat or in the round's
   chat (to all or to the team). The server runs the command and shows the line to nobody
   else. From anyone who is not an admin, a line starting with `/` is ordinary chat.
@@ -112,7 +112,7 @@ in the round (*Ban player* there runs `/ban`). Both show only while the player h
 admin's rights, which the server tells the game at the lobby's entry and on every change.
 
 Kicks players. The server lets them go, their game returns to the server list and shows
-*An administrator kicked you from the server.*, and everyone is told *Player "x" got
+*Kicked from the server by an administrator.*, and everyone is told *Player "x" got
 kicked by admin "y"*. The player may join again; `/ban` keeps them out.
 
 - A full name kicks that player, in the lobby or the round.
@@ -133,7 +133,7 @@ are not found. The held player's own game shows them in the attack pose.
 ### `/disablechat <name>` and `/enablechat <name>` **(tested)**
 
 Mutes a player, or unmutes them. Everyone is told. The server keeps the mute, so whatever the muted player says, in the lobby or the round, reaches nobody, and their game shows
-*An administrator has muted your chat.* A mute lasts until `/enablechat` or until the
+*Chat muted by an administrator.* A mute lasts until `/enablechat` or until the
 server is restarted, through rounds and reconnections. `/disablechat` needs the player to be connected, and `/enablechat`
 takes the name of any muted player, connected or not.
 
@@ -286,17 +286,20 @@ argument sets it when the server starts. A bot already playing stays until you k
 The round trip (there and back, in milliseconds) a player's connection to the server may
 take: 100 ms by default, from 10 to 2000, or `off` for no limit. In lockstep every player
 waits for the slowest, so one slow connection stalls the whole round. The server pings
-every player: every second or so for its first five pings, then every 5 seconds in the
-lobby and every 2 seconds in the round, and judges each player by the pings of the last
-30 seconds:
+every player about once a second, in the lobby and in the round, and judges a player by
+the pings of the last 20 seconds: their connection is too slow when more than half of
+those pings took longer than the limit. A ping that was never answered counts as one
+that took longer, once it is older than the limit. Only a player entering the round or
+playing in it is judged:
 
-- a player whose connection is slower than the limit for most of those pings cannot
-  enter the round: *Join* is refused with a message, and the player stays in the lobby;
-- a player in the round whose connection has been slower than the limit for most of the
-  last 30 seconds is moved back to the lobby with a message, and the bots that joined with
-  them leave too.
+- a player whose connection is too slow cannot enter the round: *Join* is refused with a
+  message, and the player stays in the lobby;
+- a player in the round whose connection has turned too slow is moved back to the lobby
+  with a message and stays connected there, and the bots that joined with them leave too.
 
-A player moved out is refused for the next 30 seconds whatever the pings say; a player
+The message gives the round trip the server measured or, when the connection is too slow
+only because it loses pings, the share of the pings that went unanswered. A player moved out is refused for the next 20
+seconds whatever the pings say; a player
 turned away at *Join* may try again as soon as the connection is faster. Setting the limit
 clears that. A short spike never counts. The setting applies at once: a lowered limit moves out
 everybody above it at their next ping. The `-maxlatency <ms>|off` argument sets it when
@@ -334,8 +337,12 @@ the request between two connections; if it has not done so within 30 seconds, th
 ### `/server stop`
 
 Takes the server off the list, counts down three seconds in the chat, disconnects
-everyone (*An administrator stopped the server.*) and ends the server program. It must
+everyone (*The server was stopped.*) and ends the server program. It must
 be started again on its machine.
+
+The player who created a server on the Create Game Server screen can also stop it with
+**Stop server** in its lobby or the red cross before its flag in the server list. That stop asks
+first and needs no command.
 
 ### `/setservername <name>` **(tested)**
 

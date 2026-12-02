@@ -54,7 +54,7 @@ def token_seed(model_dir):
 def find_config(model_dir, explicit=None):
     """The sacred config of the run that saved this model: by seed, newest wins."""
     if explicit:
-        with open(explicit) as f:
+        with open(explicit, encoding="utf-8") as f:
             return json.load(f), explicit
     seed = token_seed(model_dir)
     if seed is None:
@@ -64,7 +64,7 @@ def find_config(model_dir, explicit=None):
     hits = []
     for cfg in glob.glob(os.path.join(results, "sacred", "**", "config.json"), recursive=True):
         try:
-            with open(cfg) as f:
+            with open(cfg, encoding="utf-8") as f:
                 c = json.load(f)
         except (OSError, ValueError):
             continue
@@ -93,7 +93,7 @@ def load_state(model_dir, agent):
 def write_policy(path, tensors, obs, actions, hidden, gru, agents, progression, observability,
                  fields, agent_onehot, last_action, origin="", algorithm="", training=None, normaliser=None):
     """The saga-policy format: whitespace separated, read by NeuralPolicy.parse."""
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("saga-policy 1\n")
         f.write("obs %d actions %d hidden %d rnn %s\n" % (obs, actions, hidden, "gru" if gru else "mlp"))
         f.write("agents %d progression %d observability %s\n" % (agents, 1 if progression else 0, observability))

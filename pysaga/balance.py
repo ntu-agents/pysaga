@@ -15,7 +15,6 @@ The installed package runs the jar it carries; in the development repository,
 """
 
 import os
-import shutil
 import subprocess
 import sys
 
@@ -23,15 +22,14 @@ from . import bridge
 
 
 def java():
-    home = os.environ.get("JAVA_HOME")
-    if home:
+    """The java program of the Java the simulation runs on: bridge.java_homes, the one finder."""
+    passed = []
+    for home, how in bridge.java_homes(passed):
         exe = os.path.join(home, "bin", "java.exe" if os.name == "nt" else "java")
         if os.path.isfile(exe):
             return exe
-    found = shutil.which("java")
-    if not found:
-        raise SystemExit("No java found: install Java %d or later, or set JAVA_HOME." % bridge.MIN_JAVA)
-    return found
+        passed.append("%s (%s) holds no java program" % (how, home))
+    raise SystemExit(bridge.no_java(passed))
 
 
 def main():

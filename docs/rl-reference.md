@@ -31,7 +31,7 @@ to a default and trains a different game from the one you asked for.
 | `reward` | `"dense"` | [Rewards](#4-rewards) |
 | `zero_sum` | `"none"` | [A zero-sum game](#a-zero-sum-game) |
 | `common_reward`, `reward_scalarisation` | `False`, `"sum"` | [One reward for the team](#one-reward-for-the-team) |
-| `map_name`, `map_seed`, `map_schedule` | `"Ravenford"`, `"fixed"`, none | [Maps](#5-maps) |
+| `map_name`, `map_seed`, `map_schedule` | `"Stoneybridge"`, `"fixed"`, none | [Maps](#5-maps) |
 | `scripted` | none | [Bots](#bots) |
 | `monsters` | `0` | [Monsters](#monsters) |
 | `frame_skip` | `4` | [Time](#time) |
@@ -144,7 +144,9 @@ Every character occupies a numbered **slot** in the world. Slots matter for nami
   than 4 are up. Over the round this rises in a straight line, to one every 2 seconds and 12
   up at the round's end (at most the size of the pool). Each monster spawns at one of the map's
   monster homes (the map must have at least one), its kind is drawn among the seven, and one in
-  ten is a **Mega Monster** with 3 x the health, 2 x the strength and 4 x the reward of its kind. A monster
+  ten is a **Mega Monster** with 3 x the health, 2 x the strength and 4 x the reward of its kind. A Mega
+  Monster is drawn twice its kind's size and is hit anywhere on its picture; every other character is hit
+  only at its position (its feet), and every range and line of sight is measured to the feet. A monster
   picks a living player to hunt -- a player already hunted by *a* monsters weighs
   1 / (1 + *a*)<sup>2</sup>, so the least hunted are the likeliest -- and keeps it until one
   of the two dies; then it picks again. Its slot is freed 2 seconds after it dies, for
@@ -674,7 +676,7 @@ per step. Use a name or a dictionary of weights there; those run in Java at no c
 
 | `map_name` | the map |
 | --- | --- |
-| `"Ravenford"` (default), `"Greyhold"`, `"Frostmere"`, `"Northgate"`, `"Hearthcross"`, `"Longreach"`, `"Mazeholt"`, `"Kingshill"`, `"Riftholm"`, `"Tristwater"`, `"Lastlight"`, `"Cinderhold"`, `"Glimmerdeep"`, `"Stilthaven"` or `"Green"` | a map that comes with the game |
+| `"Stoneybridge"` (default), `"Greyhold"`, `"Frostmere"`, `"Northgate"`, `"Hearthcross"`, `"Longreach"`, `"Mazeholt"`, `"Kingshill"`, `"Riftholm"`, `"Tristwater"`, `"Lastlight"`, `"Cinderhold"`, `"Glimmerdeep"`, `"Stilthaven"`, `"Highcrest"`, `"Marketgate"`, `"Menhirmoor"`, `"Threefold"` or `"Green"` | a map that comes with the game |
 | a path such as `"/path/to/map.json"` | a map file in the saga-map format ([docs/maps/saga-map.md](maps/saga-map.md)) |
 | `"gen:<template>[:<key>=<value>...][@<seed>]"` | a map made by the generator, for example `"gen:forest:trees=120@7"`. Without `@<seed>`, the seed is 1 |
 
@@ -682,10 +684,10 @@ The maps that come with the game:
 
 | map | size in cells | style | what it contains |
 | --- | --- | --- | --- |
-| Ravenford | 63 x 47 | a river and its crossings | a river splits the map; a bridge and two fords are the three captures; a village with a shop on each bank |
+| Stoneybridge | 63 x 47 | a river and its crossings | a river splits the map; a bridge and two fords are the three captures; a village with a shop on each bank |
 | Greyhold | 63 x 47 | fortress ruins | walls with gates round a courtyard with fallen-in floor and an inner keep; three captures on the middle line; the camps outside |
 | Frostmere | 63 x 47 | frozen islands | home islands joined by snow causeways to two outer islands; the central island and its capture are reached only by teleport pads |
-| Northgate | 64 x 56 | walled town | a dense grid of houses and cobbled roads, four captures |
+| Northgate | 64 x 56 | walled town | a dense grid of houses and cobbled roads, five captures |
 | Hearthcross | 60 x 50 | four yards | four houses with yards at the corners and roads to a stone plaza; for 2 to 4 teams, four captures |
 | Longreach | 127 x 40 | a long canyon | a wide strip between cliffs with chasms in the floor; five captures in a row to fight over, one step at a time; bounce pads throw a player forward |
 | Mazeholt | 93 x 93 | a walled maze | a labyrinth with no line of sight down its corridors; a team in each corner, every one equally far from the paved centre; five captures; for 2 to 4 teams |
@@ -695,7 +697,11 @@ The maps that come with the game:
 | Lastlight | 95 x 72 | a hamlet in a dark wood | made for Monster Attack, a fenced hamlet with four gates, twelve monster homes in clearings at the forest's edge |
 | Cinderhold | 63 x 47 | a volcanic waste | a lava moat round an island crossed by four bridges, a raised rock at its heart holding the main capture; each side camps on a raised rock climbed by two ladders |
 | Glimmerdeep | 71 x 51 | a cavern underground | a rift down the middle that blocks walking and not sight, crossed only on three bridges, the middle one by an island with the main capture; an ice ledge on each side to watch the bridges from; boulders the only cover from sight |
-| Stilthaven | 71 x 51 | a lake crossed on boardwalks | two fishing villages face each other across a lake crossed only by footbridges: three long lanes joined by crosswalks and a cross in the middle with the main capture, a capture on the north and south lanes; short docks to islets with slimes. The water blocks walking and not sight, so casters fire from lane to lane |
+| Stilthaven | 71 x 51 | a lake crossed on boardwalks | two fishing villages face each other across a lake crossed only by footbridges: three long lanes joined by crosswalks and a cross in the middle; short docks lead to four islets, each a capture; slimes guard the crosswalks, and bounce stones throw a runner along the north and south lanes. The water blocks walking and not sight, so casters fire from lane to lane |
+| Highcrest | 71 x 56 | a mountain climbed cliff by cliff | made for Domination: each team starts in a village at the foot, ladders climb the cliffs, and six captures stand on every height; teleport stones lead up and down. It has no flags |
+| Marketgate | 71 x 51 | a walled town | each team holds a walled gatehouse at one end of an avenue; houses and walls block sight, so fights turn round corners; three captures on the middle line |
+| Menhirmoor | 71 x 51 | a moor of standing stones | stones, boulders and dry-stone walls block walking and sight; three captures on the middle line; a teleport stone in each sheepfold leads to its far end |
+| Threefold | 87 x 63 | three lanes | bases in opposite corners, joined by three lanes through dense forest; three captures, at the bends of the side lanes and on the summit in the middle |
 | Green | 61 x 51 | plain grass | two spawn points and nothing else, for tests |
 
 A cell is 16 x 16 px, and every map but Green has shops. If you ask for more monsters than the map
@@ -725,7 +731,7 @@ Settings every template takes:
 | --- | --- | --- |
 | `size` | `61x51` | width x height in cells, from 20x20 to 512x512 for training. The game client only plays maps from 50x40 to 128x128 |
 | `symmetry` | `mirror` for an arena, lava or ice, `rot2` for the others | `none`, `mirror`, `rot2` (turned 180 degrees) or `rot4` (turned 90 degrees, which needs a square map and 4 teams) |
-| `teams` | 2 | 2 to 4 |
+| `teams` | 2 | 2 or 4. Four teams need a square map and the symmetry `rot4` or `none` |
 | `spawns` | 0 | spawn points per team, 1 to 4; 0 lets the map's size decide: 1 up to 2,500 cells, up to 2 up to 5,500, up to 3 above |
 | `captures` | 1 | capture points, 0 to 8 |
 | `shops` | 1 | shops per team, 0 to 2 |
@@ -846,8 +852,8 @@ occupy the slots after the agents' slots, so each monster adds a block to the ob
 You choose how many monsters, not which kinds. Each home in a map file names the kind of
 monster that stands there, and homes are filled in the order the map lists them, so
 `monsters=3` gives the kinds of the map's first three homes. Most maps that come
-with the game have homes. Ravenford has 6, and Lastlight, made for Monster Attack, has 12;
-Green, Hearthcross and Riftholm have none. A generated map has as many homes as its
+with the game have homes. Stoneybridge has 4, and Lastlight, made for Monster Attack, has 12;
+Green and Riftholm have none. A generated map has as many homes as its
 `monsters` setting says (`gen:forest` has 6), of kinds its template chooses. Killing a
 monster counts in the `npc_kill` reward term and the `npc-kills` observation field,
 never as a `kill`, and towards the score only in Monster Attack.
@@ -923,19 +929,26 @@ and refuses a folder from a different version.
 ## 8. Setting up and running EPyMARL
 
 ```
-git clone https://github.com/uoe-agents/epymarl.git
 pip install torch sacred PyYAML gymnasium "setuptools<81"
-python -m pysaga.epymarl epymarl            # registers Saga Online in that checkout
+python -m pysaga.epymarl epymarl            # clones EPyMARL and registers Saga Online there
 cd epymarl
 python src/main.py --config=ippo --env-config=saga with \
     runner=vec batch_size_run=64 buffer_size=64 batch_size=64 \
     env_args.mode=tdm env_args.scripted=1:melee
 ```
 
-`python -m pysaga.epymarl <checkout>` clones EPyMARL if the folder is empty, registers
-the environment and its vectorised runner, and writes `src/config/envs/saga.yaml`, which
+`python -m pysaga.epymarl <checkout>` registers the environment, its vectorised runner
+and `saga_ppo_learner` in the checkout, and writes `src/config/envs/saga.yaml`, which
 lists every option on this page with its default. Run it again after upgrading pysaga.
+If the folder is missing or empty, it first clones EPyMARL there with git, at the commit
+this pysaga was tested with; `--ref <commit>` clones another commit, and `--url <url>`
+clones a fork, at its head unless `--ref` names one. A checkout already in the folder is
+taken as it is. One from before EPyMARL's own fix of its run folder names (which hold a
+`:` that Windows refuses) is named, with the way to update it (`git -C <checkout> pull`),
+and on Windows refused, since its runs could not save a model there.
 `--check` says whether a checkout matches the installed pysaga.
+`python -m pysaga.epymarl --needs` prints the pip specs an EPyMARL run needs, one a line;
+the `pip install` line above installs them, less what pysaga brings.
 `python -m pysaga.epymarl.check_vec_runner <checkout>` checks that the vectorised runner
 fills its batches exactly as single environments would.
 

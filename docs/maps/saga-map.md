@@ -117,13 +117,20 @@ cell:
 
 The map generator grows its trees by the same rules. The ASCII
 preview shows the object under an overhang. A scatter skips a cell where its object
-would break these rules, and every cell next to a point. Its draws come from SplitMix64, seeded with
+would break these rules, and every cell next to a point. Its object stands on the cell drawn by its
+first cell that is no overhang (a tree's trunk, a rock's own cell), its overhangs rising from there.
+Its body -- every cell but its overhangs -- stays within the scatter's area, its overhangs may hang
+out of it, and no cell of it, an overhang neither, lies on a cell a layer drawn as a `path` painted
+last, whatever its kind. Its draws come from SplitMix64, seeded with
 `seed ^ (0x9E3779B97F4A7C15 * (index + 1))`, where index is its place in `objects`.
 There is one draw per cell of the area, in row-major order, and a cell is taken when
 `(draw >>> 1) % 1000 < permille`.
 
+A map the game saves, hosts or hands to a replay holds no scatter: each is written out as the
+objects it placed, so the map stays the same whatever a later version's scatter would place.
+
 A plant (an object the catalogue marks `"plant": true`: trees, bushes, flowers) never stands with its foot on
-ground that grows nothing (`"grows": false`: ice); a scatter of plants skips such cells, and a crown may hang over them.
+ground that grows nothing (`"grows": false`: ice, cobbles, sand); a scatter of plants skips such cells, and a crown may hang over them.
 
 A scatter never walls ground in. Once the objects are placed, the compiler asks which walkable
 cells the first spawn cannot reach (the validator's own reach, through teleports). Where a way

@@ -16,11 +16,14 @@ from pysaga.env import SagaEnv
 
 def _child_env():
     """The environment a child Python runs pysaga in: this package, wherever it is
-    -- a checkout or site-packages -- first on its path."""
+    -- a checkout or site-packages -- first on its path, and its pipes UTF-8, which the
+    parent reads them as (on Windows a Python writes a pipe in the locale's encoding).
+    Every child Python of the package is started with it."""
     import os
     import pysaga
     top = os.path.dirname(os.path.dirname(os.path.abspath(pysaga.__file__)))
-    return dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (top, os.environ.get("PYTHONPATH", "")) if p))
+    return dict(os.environ, PYTHONIOENCODING="utf-8",
+                PYTHONPATH=os.pathsep.join(p for p in (top, os.environ.get("PYTHONPATH", "")) if p))
 
 fail = 0
 
@@ -198,7 +201,7 @@ def rewind():
         env.step(a)
     path = os.path.join(tempfile.mkdtemp(), "rewound.json")
     env.save_replay(path)
-    actions = json.load(open(path))["episodes"][0]["actions"]
+    actions = json.load(open(path, encoding="utf-8"))["episodes"][0]["actions"]
     check("a replay saved after a rewind holds the future played",
           len(actions) == 20 + len(other) and actions[-len(other):] == other,
           "%d actions recorded" % len(actions))
@@ -433,7 +436,7 @@ def _page_maps(page):
     import os
     if not os.path.exists(page):
         return {}
-    html = open(page).read()
+    html = open(page, encoding="utf-8").read()
     start = html.index('<script id="replay-data" type="application/json">') + len('<script id="replay-data" type="application/json">')
     return json.loads(html[start:html.index("</script>", start)].replace("<\\/", "</"))["maps"]
 
@@ -492,7 +495,7 @@ def round_end():
             break
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-round.json")
     env.save_replay(path)
-    r = json.load(open(path))
+    r = json.load(open(path, encoding="utf-8"))
     options = {k: v for k, v in r["env"].items() if k != "learner"}
     again = SagaEnv(scripted={int(k): v for k, v in r["episodes"][0]["scripted"].items()}, **options)
     again.reset(seed=r["episodes"][0]["seed"])
@@ -533,7 +536,7 @@ def rate():
             break
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-rate.json")
     env.save_replay(path)
-    r = json.load(open(path))
+    r = json.load(open(path, encoding="utf-8"))
     options = {k: v for k, v in r["env"].items() if k != "learner"}
     again = SagaEnv(scripted={int(k): v for k, v in r["episodes"][0]["scripted"].items()}, **options)
     again.reset(seed=r["episodes"][0]["seed"])
@@ -568,7 +571,7 @@ def replay():
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-replay.json")
     env.set_learner_name("ippo")
     env.save_replay(path)
-    r = json.load(open(path))
+    r = json.load(open(path, encoding="utf-8"))
     check("the file names its environment, its bots, its learner, and ends on a hash",
           r.get("format") == "saga-replay" and r["env"]["kit"] == "basic" and r["episodes"][0]["scripted"] == {"0": "melee"}
           and r["env"]["learner"] == "ippo" and "hash" in r["episodes"][0], str(r.get("env")))
@@ -592,7 +595,7 @@ def replay():
             first_over = int(np.argmax(term | trunc))
             break
     vec.save_replay(path)
-    r = json.load(open(path))
+    r = json.load(open(path, encoding="utf-8"))
     rows = [len(x["actions"]) for x in r["episodes"]]
     check("a world's rows stop at its episode's end, the others' run on", first_over is not None
           and rows[first_over] == steps and all(n == steps for n in rows), "over %s, rows %s after %d steps" % (first_over, rows, steps))
@@ -600,7 +603,7 @@ def replay():
         _, _, _, _, term, trunc = vec.step(np.zeros((3, 1), dtype=np.int32))
     over = term | trunc
     vec.save_replay(path)
-    r = json.load(open(path))
+    r = json.load(open(path, encoding="utf-8"))
     rows = [len(x["actions"]) for x in r["episodes"]]
     # A world still running has five rows more; one that ended meanwhile stopped
     # where it ended (the first run saw world 2 end one step after world 0).
@@ -641,7 +644,7 @@ def maps():
                                                   for avail_w in vec._read()[2]], dtype=np.int32))
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-maps.json")
     vec.save_replay(path)
-    r = json.load(open(path))
+    r = json.load(open(path, encoding="utf-8"))
     check("the file says each episode's map, and carries no generated one", r["version"] == 2 and r["maps"] == {}
           and [e["map"]["sim_hash"] for e in r["episodes"]] == [m["sim_hash"] for m in infos]
           and r["env"]["map_seed"] == "episode", str(r["env"].get("map_seed")))
@@ -656,7 +659,7 @@ def maps():
           "%d against %d" % (one.state_hash(), e2["hash"]))
     page = os.path.join(tempfile.gettempdir(), "saga-conformance-maps.html")
     run = subprocess.run([sys.executable, "-m", "pysaga.replay", path, "-o", page], env=_child_env(),
-                         capture_output=True, text=True)
+                         capture_output=True, text=True, encoding="utf-8")
     check("rl_replay plays every episode on its own map to its hash", run.returncode == 0
           and run.stdout.count("hash ok") == 4, (run.stdout + run.stderr).strip().splitlines()[-1] if (run.stdout + run.stderr).strip() else "")
     pics = _page_maps(page)
@@ -669,24 +672,24 @@ def maps():
     named.reset(seed=2)
     named.step([0])
     named.save_replay(path)
-    r = json.load(open(path))
+    r = json.load(open(path, encoding="utf-8"))
     h = r["episodes"][0]["map"]["sim_hash"]
     check("a map of the game travels in the file, by its simHash", list(r["maps"]) == [h] and r["episodes"][0]["map"]["seed"] == -1
           and '"format": "saga-map"' in r["maps"][h], h[:12])
-    run = subprocess.run([sys.executable, "-m", "pysaga.replay", path, "-o", page], env=_child_env(), capture_output=True, text=True)
+    run = subprocess.run([sys.executable, "-m", "pysaga.replay", path, "-o", page], env=_child_env(), capture_output=True, text=True, encoding="utf-8")
     check("and replays from the text it carries", run.returncode == 0 and "hash ok" in run.stdout, run.stdout.strip()[-80:])
 
     # A map naming a tileset nobody has still replays, plain like any other
     text = json.loads(r["maps"][h])
     text["tileset"] = "nowhere"
     own = os.path.join(tempfile.gettempdir(), "saga-conformance-untiled.json")
-    with open(own, "w") as f:
+    with open(own, "w", encoding="utf-8", newline="\n") as f:
         json.dump(text, f)
     untiled = SagaEnv(map_name=own, kit="basic", scripted="0:melee")
     untiled.reset(seed=2)
     untiled.step([0])
     untiled.save_replay(path)
-    run = subprocess.run([sys.executable, "-m", "pysaga.replay", path, "-o", page], env=_child_env(), capture_output=True, text=True)
+    run = subprocess.run([sys.executable, "-m", "pysaga.replay", path, "-o", page], env=_child_env(), capture_output=True, text=True, encoding="utf-8")
     pics = _page_maps(page) if run.returncode == 0 else {}
     check("a map naming a tileset nobody has replays, plain",
           run.returncode == 0 and "hash ok" in run.stdout and len(pics) == 1 and all(m.get("plain") for m in pics.values()),
@@ -749,7 +752,7 @@ def terrain():
     named.step([0, 0])
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-terrain.json")
     named.save_replay(path)
-    r = json.load(open(path))
+    r = json.load(open(path, encoding="utf-8"))
     options = {k: v for k, v in r["env"].items() if k != "learner"}
     again = SagaEnv(**options)
     again.reset(seed=r["episodes"][0]["seed"])
@@ -790,7 +793,7 @@ def monsters():
         _, _, avail, _, _, _ = vec.step(acts)
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-monsters.json")
     vec.save_replay(path)
-    r = json.load(open(path))
+    r = json.load(open(path, encoding="utf-8"))
     check("the replay file records the monsters", r["env"].get("monsters") == 2, str(r["env"].get("monsters")))
     options = {k: v for k, v in r["env"].items() if k != "learner"}
     again = SagaEnv(scripted={int(k): v for k, v in r["episodes"][1]["scripted"].items()}, **options)
@@ -800,8 +803,8 @@ def monsters():
     check("and a world of it replays to its hash, monsters and all", again.state_hash() == r["episodes"][1]["hash"],
           "%d against %d" % (again.state_hash(), r["episodes"][1]["hash"]))
     page = os.path.join(tempfile.gettempdir(), "saga-conformance-monsters.html")
-    run = subprocess.run([sys.executable, "-m", "pysaga.replay", path, "-o", page], env=_child_env(), capture_output=True, text=True)
-    shown = run.returncode == 0 and "slime (monster)" in open(page).read()
+    run = subprocess.run([sys.executable, "-m", "pysaga.replay", path, "-o", page], env=_child_env(), capture_output=True, text=True, encoding="utf-8")
+    shown = run.returncode == 0 and "slime (monster)" in open(page, encoding="utf-8").read()
     check("rl_replay plays it to its hash and names the monsters on the page", shown,
           (run.stdout + run.stderr).strip().splitlines()[-1] if (run.stdout + run.stderr).strip() else "")
 
@@ -882,7 +885,7 @@ def zero_sum():
 
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-zerosum.json")
     zs.save_replay(path)
-    r = json.load(open(path))
+    r = json.load(open(path, encoding="utf-8"))
     options = {k: v for k, v in r["env"].items() if k != "learner"}
     again = SagaEnv(**options)
     again.reset(seed=r["episodes"][0]["seed"])

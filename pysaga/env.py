@@ -41,7 +41,7 @@ except Exception:                                          # pragma: no cover
 
 # The map an environment plays when none is named: one shipped map, the same as Java's
 # saga.sim.rl.MapSource.DEFAULT_MAP (the conformance holds the two equal).
-DEFAULT_MAP = "Ravenford"
+DEFAULT_MAP = "Stoneybridge"
 
 
 class SagaEnv(MultiAgentEnv):
@@ -62,7 +62,7 @@ class SagaEnv(MultiAgentEnv):
         common_reward and with a Python reward.
 
         map_name is where the map comes from: a map of the game folder
-        ("Ravenford"), a map file ("/path/to/map.json"), or the generator
+        ("Stoneybridge"), a map file ("/path/to/map.json"), or the generator
         ("gen:forest:trees=120", with an optional "@seed"). map_seed says how often
         it changes: "fixed" (one map; a generated one from its own seed) or
         "episode" (a generated map for every episode, from a seed drawn from the
@@ -448,7 +448,7 @@ class SagaEnv(MultiAgentEnv):
         import json
         if self._replay is None:
             return
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             json.dump({"format": "saga-replay", "version": REPLAY_VERSION, "env": self.replay_env(),
                        "maps": _map_texts([(self._replay["map"], self._env)]),
                        "episodes": [{"world": 0, "seed": self._replay["seed"], "actions": self._replay["actions"],

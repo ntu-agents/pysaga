@@ -113,6 +113,7 @@ def convert(round_, observability="los", agents=2, progression=False, reward="la
         n = int(tr.length)
         out.append(dict(
             who=str(tr.who), slot=int(tr.slot), bot=bool(tr.bot), type=int(tr.type),
+            input_delay=int(tr.inputDelay),
             observations=np.asarray(tr.obs, dtype=np.float32).reshape(n, int(d.obsSize)),
             actions=np.asarray(tr.actions, dtype=np.int64),
             masks=np.asarray(tr.masks, dtype=np.int8).reshape(n, int(d.totalActions)),
@@ -178,15 +179,28 @@ class Pseudonyms:
     def save(self):
         if self.path:
             tmp = self.path.with_suffix(".part")
-            tmp.write_text(json.dumps(self.map, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-            os.chmod(tmp, 0o600)
+            bridge.write_text(tmp, json.dumps(self.map, indent=1, sort_keys=True) + "\n")
+            bridge.owner_only(tmp)
             tmp.replace(self.path)
 
 
+# A recording's header keys that hold no player's name. Every other key a recording may hold
+# names one, and pseudonymise replaces it; a key in neither list is refused, so a header added
+# with a name in it cannot leave unchanged.
+NAMELESS = {"build", "content", "dynamics", "schema", "map", "simhash", "maptext", "round", "anchor",
+            "localslot", "over", "dropped", "diverged", "joins", "inputdelay"}
+NAMED = {"slot", "stitched", "install", "joined"}
+
+
 def pseudonymise(text, names):
-    """A recording with every player's name replaced: its slot, stitched and install headers."""
+    """A recording with every player's name replaced: its slot, stitched, install and joined headers.
+    A header key it does not know is refused (ValueError), never passed on."""
     out = []
     for line in text.split("\n"):
+        if line.startswith("H "):
+            key = line.split(" ", 2)[1]
+            if key not in NAMELESS and key not in NAMED:
+                raise ValueError("a recording's header %r is not known to hold no name -- pseudonymise cannot pass it on" % key)
         if line.startswith("H slot "):
             f = line.split(" ")
             tail = f[-3:] if len(f) >= 6 and f[-3] == "from" else []
@@ -195,7 +209,7 @@ def pseudonymise(text, names):
         elif line.startswith("H stitched "):
             f = line.split(" ")
             line = " ".join(f[:2] + [names.of(" ".join(f[2:-1]))] + f[-1:])
-        elif line.startswith("H install "):
+        elif line.startswith("H install ") or line.startswith("H joined "):
             f = line.split(" ")
             line = " ".join(f[:3] + [names.of(" ".join(f[3:]))])
         out.append(line)
@@ -223,6 +237,8 @@ def write_round(trajectories, counts, made, out, name, names):
                         terminals=terminals, timeouts=timeouts, episode=episode)
     meta = dict({k: v for k, v in made.items() if k != "fields"}, counts=counts, episodes=[
         dict(player=names.of(t["who"]), bot=t["bot"], type=t["type"], decisions=len(t["actions"]),
+             # How many ticks ahead the player's actions were sent, one an episode; -1 where the round names none
+             input_delay=t.get("input_delay", -1),
              terminated=t["terminated"], truncated=t["truncated"],
              first_tick=int(t["ticks"][0]), last_tick=int(t["ticks"][-1]),
              # Lag at a glance: the inputs whose seen distance is known, the largest, and the decisions apart
@@ -237,7 +253,7 @@ def write_round(trajectories, counts, made, out, name, names):
              inputs_pressed=int((t["input_source"] == 0).sum()),
              inputs_from_click=int((t["input_source"] == 1).sum()),
              inputs_from_bot=int((t["input_source"] == 2).sum())) for t in trajectories])
-    (out / (name + ".json")).write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
+    bridge.write_text(out / (name + ".json"), json.dumps(meta, indent=1) + "\n")
     return meta
 
 
@@ -344,7 +360,7 @@ def align(target, datasets, out):
         np.savez_compressed(out / f.name, **z)
         meta.update(obs_size=len(fields), layout=layout,
                     aligned=dict(was=meta.get("layout"), copied=len(copied), added=added, dropped=dropped))
-        (out / f.with_suffix(".json").name).write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
+        bridge.write_text(out / f.with_suffix(".json").name, json.dumps(meta, indent=1) + "\n")
         print("Align: %s -> layout %s: %d fields copied, %d added at 0, %d dropped" % (f.name, layout, len(copied), len(added), len(dropped)))
 
 
@@ -393,7 +409,7 @@ def main(argv=None):
         if a.raw:
             with gzip.open(record_path(r).parent / "round.flight.gz", "rt", encoding="utf-8") as f:
                 text = f.read()
-            with gzip.open(out / (name + ".flight.gz"), "wt", encoding="utf-8") as f:
+            with gzip.open(out / (name + ".flight.gz"), "wt", encoding="utf-8", newline="\n") as f:
                 f.write(pseudonymise(text, names))
         for key, v in counts.items():
             total[key] = total.get(key, 0) + v
@@ -404,10 +420,9 @@ def main(argv=None):
         print("Dataset: %s -> %s, %d episode(s), %d decisions" % (r, name, len(meta["episodes"]), sheet[-1]["decisions"]))
     names.save()
     out.mkdir(parents=True, exist_ok=True)
-    (out / "datasheet.json").write_text(json.dumps(dict(
+    bridge.write_text(out / "datasheet.json", json.dumps(dict(
         rounds=sheet, counts=total, observability=a.observability, agents=a.agents, reward=a.reward,
-        frame_skip=a.frame_skip, progression=a.progression, layouts=sorted(layouts), rules=DATASHEET), indent=1) + "\n",
-        encoding="utf-8")
+        frame_skip=a.frame_skip, progression=a.progression, layouts=sorted(layouts), rules=DATASHEET), indent=1) + "\n")
     print("Dataset: %d round(s) written to %s, with datasheet.json" % (len(sheet), out))
 
 

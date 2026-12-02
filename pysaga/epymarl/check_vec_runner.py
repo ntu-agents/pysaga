@@ -41,7 +41,7 @@ def main():
     from utils.logging import Logger, get_logger
 
     def load(rel):
-        with open(os.path.join(checkout, "src", "config", rel)) as f:
+        with open(os.path.join(checkout, "src", "config", rel), encoding="utf-8") as f:
             return yaml.safe_load(f)
 
     def update(d, u):
