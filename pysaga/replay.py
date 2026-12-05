@@ -61,6 +61,19 @@ def main():
     root = bridge.repo_root()
 
     r = load(args.replay)
+    # The game's reader judges the file first: a newer format is refused with its reason, which is
+    # passed on (ReplayFile.parse). How its numbers differ from this game's is the game's rule too
+    # (ReplayFile.across), said now and again as the reason where a hash is not reached
+    import jpype
+    bridge.start_jvm(root)
+    with open(args.replay, encoding="utf-8") as f:
+        try:
+            across = jpype.JClass("saga.sim.rl.ReplayFile").parse(f.read(), os.path.basename(args.replay)).across()
+        except jpype.JException as e:
+            sys.exit(str(e.getMessage()))
+    across = None if across is None else str(across)
+    if across:
+        print("note: %s: %s" % (args.replay, across))
     env_args = dict(r.get("env", {}))
     file_scripted = env_args.pop("scripted", None)       # the first format kept the bots here
     learner = env_args.pop("learner", None) or "learner"  # what trained the learners: a name, not an option
@@ -200,7 +213,8 @@ def main():
     with open(args.out, "w", encoding="utf-8", newline="\n") as f:
         f.write(page)
     print("wrote %s (%d episodes, %d bytes)%s" % (args.out, len(episodes), os.path.getsize(args.out),
-                                                  "" if not mismatch else "; %d episode(s) did not replay to the recorded hash" % mismatch))
+                                                  "" if not mismatch else "; %d episode(s) did not replay to the recorded hash%s" % (
+                                                      mismatch, " -- " + across if across else "")))
     return 1 if mismatch else 0
 
 

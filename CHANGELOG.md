@@ -3,6 +3,46 @@
 What changed in each version of pySaga, newest first. A version's number is the game's
 it simulates.
 
+## 0.3.1742 (2026-12-05)
+
+### Added
+
+- `loadout` gives chosen slots their own hotbar and weapon in place of the kit's:
+  `loadout={slot: {"abilities": [...], "weapon": n}}`, on `SagaEnv` and `VecSagaEnv`, and in
+  an EPyMARL config file. The game refuses a bar or weapon no character could hold when the
+  environment is made, with the reason. A replay file records it.
+
+### Changed
+
+- The `kite` bot stands still while its shot recharges inside its band, where it walked to and
+  fro. It fires and stands only where its shot reaches an enemy it sees, and walks closer to one
+  behind a wall or beyond the shot's reach. With an ability that is no shot, such as the weapon
+  strike, it closes and attacks with it. `kite:MIN:MAX` with a band narrower than 13 px is refused.
+- A replay file names the version of the game's rules it was played under and, where a
+  built-in bot played, the bots' version. `pysaga.replay` says where either differs from the
+  installed version's, and gives it as the reason when a hash is not reached. A native dataset
+  names the bots' version where a built-in bot played.
+- A replay file's format is version 3, and it names a loadout only where one was given. A
+  file of a newer version than the installed pySaga reads is refused, where it would have
+  replayed to a wrong hash. An older pySaga does not read a file that names a loadout.
+
+### Compatibility
+
+- The built-in bots are version 2, a number the compatibility table now names. Results
+  measured against `kite` before differ, and a replay file in which `kite` played, recorded
+  before, does not reach its hash.
+
+| | 0.3.1742 | 0.3.1645 |
+| --- | --- | --- |
+| Rules | 3 | 3 |
+| State schema | 1 | 1 |
+| Action space | 1 | 1 |
+| Observation layout | 32351223be38 | 32351223be38 |
+| Content tables | b6c1c95f0742 | b6c1c95f0742 |
+| Built-in bots | **2** (changed) | not recorded |
+
+Its simulation is the game's 0.3.1742.
+
 ## 0.3.1645 (2026-12-02)
 
 ### Added

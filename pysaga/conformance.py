@@ -158,6 +158,7 @@ def main():
     monsters()
     zero_sum()
     round_end()
+    loadout()
 
     print("\n" + ("ALL PASS" if fail == 0 else "%d FAILURE(S)" % fail))
     return 1 if fail else 0
@@ -582,6 +583,29 @@ def replay():
         again.step(acts)
     check("replaying it from the file reaches the recorded hash", again.state_hash() == r["episodes"][0]["hash"],
           "%d against %d" % (again.state_hash(), r["episodes"][0]["hash"]))
+    import jpype
+    dynamics, bots = int(jpype.JClass("saga.sim.World").DYNAMICS), int(jpype.JClass("saga.sim.rl.Bots").VERSION)
+    check("it names the game's dynamics and, as a built-in bot plays, the bots' version",
+          r.get("dynamics") == dynamics and r.get("bots") == bots, "dynamics %s, bots %s" % (r.get("dynamics"), r.get("bots")))
+    alone = SagaEnv(map_name=GREENHAVEN, kit="basic")
+    alone.reset(seed=3)
+    alone.step([0] * alone.n_agents)
+    alone.save_replay(path + ".alone")
+    a = json.load(open(path + ".alone", encoding="utf-8"))
+    check("and no bots' version where no bot plays", a.get("dynamics") == dynamics and "bots" not in a, str(sorted(a)))
+    # Another bots' version and a hash not reached: pysaga.replay says why, never refusing the file
+    import subprocess
+    r["bots"] = bots - 1
+    r["episodes"][0]["hash"] = int(r["episodes"][0]["hash"]) + 1
+    with open(path + ".older", "w", encoding="utf-8", newline="\n") as f:
+        json.dump(r, f)
+    run = subprocess.run([sys.executable, "-m", "pysaga.replay", path + ".older", "-o", path + ".html"], env=_child_env(),
+                         capture_output=True, text=True, encoding="utf-8")
+    said = "built-in bots were version %d" % (bots - 1)
+    check("a file of another bots' version is replayed, noted, and named as the reason its hash is missed",
+          run.returncode == 1 and "note: " in run.stdout and run.stdout.count(said) == 2
+          and "did not replay to the recorded hash -- " in run.stdout,
+          (run.stdout + run.stderr).strip()[-300:])
 
     # A melee bot against a learner that stands still, so one world ends inside
     # the loop: its rows must stop at its end, the others' run on to the batch's.
@@ -645,7 +669,7 @@ def maps():
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-maps.json")
     vec.save_replay(path)
     r = json.load(open(path, encoding="utf-8"))
-    check("the file says each episode's map, and carries no generated one", r["version"] == 2 and r["maps"] == {}
+    check("the file says each episode's map, and carries no generated one", r["version"] >= 2 and r["maps"] == {}
           and [e["map"]["sim_hash"] for e in r["episodes"]] == [m["sim_hash"] for m in infos]
           and r["env"]["map_seed"] == "episode", str(r["env"].get("map_seed")))
     options = {k: v for k, v in r["env"].items() if k != "learner"}
@@ -894,6 +918,96 @@ def zero_sum():
     check("the replay file records it, and replays to its hash", r["env"].get("zero_sum") == "opponents"
           and again.state_hash() == r["episodes"][0]["hash"], "%s, %d against %d" % (
           r["env"].get("zero_sum"), again.state_hash(), r["episodes"][0]["hash"]))
+
+
+
+def loadout():
+    """The loadout option: its shape normalised and the game's refusals passed on, carried by a
+    replay file through both environments' one writer, read by the game's own replay player,
+    the format's version the game's, and a policy export that cannot carry it refused."""
+    import json
+    import os
+    import tempfile
+    import jpype
+    from pysaga.env import replay_version
+    from pysaga.export import training_of
+    from pysaga.vec import VecSagaEnv
+
+    print("\nloadout:")
+    # Slot 1 of a duel is the magician: the strike, an ice spell (92) and the ice magician's weapon (106)
+    spec = {"1": {"abilities": [0, 92], "weapon": 106}}
+    env = SagaEnv(map_name=GREENHAVEN, kit="basic", scripted="0:melee", time_limit=20, loadout=spec)
+    check("a yaml's string slots are read as numbers", env.loadout == {1: {"abilities": [0, 92], "weapon": 106}}, str(env.loadout))
+    refused = {}
+    for name, kw in (("a command line's string", dict(loadout="1:weapon=106")),
+                     ("a key it does not know", dict(loadout={1: {"weapons": 106}})),
+                     ("abilities with progression", dict(loadout={1: {"abilities": [0]}}, progression=True, kit="dealt")),
+                     ("another type's weapon", dict(loadout={0: {"weapon": 106}})),
+                     ("a slot out of range", dict(loadout={5: {"weapon": 75}})),
+                     ("a fraction", dict(loadout={1: {"weapon": 106.5}})),
+                     ("a bool", dict(loadout={1: {"abilities": [True]}})),
+                     ("a slot named twice", dict(loadout={1: {"weapon": 106}, "1": {"weapon": 100}}))):
+        try:
+            SagaEnv(map_name=GREENHAVEN, kit=kw.pop("kit", "basic"), **kw)
+            refused[name] = ""
+        except Exception as e:      # pysaga's own ValueError, or the game's IllegalArgumentException passed on
+            refused[name] = str(e)
+    check("refused with the game's reason", "config file" in refused["a command line's string"]
+          and "weapons" in refused["a key it does not know"] and "progression" in refused["abilities with progression"]
+          and "other character type" in refused["another type's weapon"] and "slot 5" in refused["a slot out of range"]
+          and "whole number" in refused["a fraction"] and "whole number" in refused["a bool"]
+          and "named twice" in refused["a slot named twice"],
+          "; ".join("%s: %s" % kv for kv in refused.items()))
+
+    env.reset(seed=4)
+    rng = np.random.default_rng(3)
+    for _ in range(150):
+        legal = [a for a, ok in enumerate(env.get_avail_agent_actions(0)) if ok]
+        _, _, term, trunc, _ = env.step([int(rng.choice(legal))])
+        if term or trunc:
+            break
+    path = os.path.join(tempfile.gettempdir(), "saga-conformance-loadout.json")
+    env.save_replay(path)
+    r = json.load(open(path, encoding="utf-8"))
+    options = {k: v for k, v in r["env"].items() if k != "learner"}
+    again = SagaEnv(scripted={int(k): v for k, v in r["episodes"][0]["scripted"].items()}, **options)
+    again.reset(seed=r["episodes"][0]["seed"])
+    for acts in r["episodes"][0]["actions"]:
+        again.step(acts)
+    check("a replay records the loadout and replays to its hash", r["env"].get("loadout") == spec
+          and again.state_hash() == r["episodes"][0]["hash"], str(r["env"].get("loadout")))
+    check("its format is the game's own", r["version"] == replay_version() == int(jpype.JClass("saga.sim.rl.ReplayFile").VERSION),
+          str(r["version"]))
+    sc = jpype.JClass("saga.sim.rl.ReplayPlayer").scenarioOf(
+        jpype.JClass("saga.sim.rl.ReplayFile").read(jpype.JClass("java.io.File")(path)))
+    check("and the game's own replay player deals it", int(sc.weapons[1]) == 106 and list(sc.hotbars[1])[:2] == [0, 92]
+          and int(sc.weapons[0]) == -1, str(list(sc.weapons)))
+    vec = VecSagaEnv(2, map_name=GREENHAVEN, kit="basic", scripted="0:melee", time_limit=20, loadout=spec, seed=2)
+    vec.reset()
+    vec.step(np.zeros((2, 1), dtype=np.int32))
+    vpath = os.path.join(tempfile.gettempdir(), "saga-conformance-loadout-vec.json")
+    vec.save_replay(vpath)
+    v = json.load(open(vpath, encoding="utf-8"))
+    check("the vectorised environment records it by the same writer", v["env"].get("loadout") == spec
+          and set(v["env"]) == set(r["env"]), str(sorted(set(v["env"]) ^ set(r["env"]))))
+
+    plain = SagaEnv(map_name=GREENHAVEN, kit="basic", scripted="0:melee")
+    check("a file without a loadout names none, so an older pysaga still reads it",
+          "loadout" not in plain.replay_env(), str(sorted(plain.replay_env())))
+
+    # The reference's own example is a check of the docs, run from the checkout by rl-test
+    # (tools/public/reference_example.py): an installed pysaga holds no docs
+
+    try:
+        training_of(env, {"kit": "basic", "loadout": spec}, 0)
+        export_refused = ""
+    except ValueError as e:
+        export_refused = str(e)
+    check("a policy trained with a loadout weapon is not exported", "weapon 106" in export_refused, export_refused)
+    bar_only = SagaEnv(map_name=GREENHAVEN, kit="basic", scripted="0:melee", loadout={1: {"abilities": [0, 92]}})
+    t = training_of(bar_only, {"kit": "basic"}, 0)
+    check("its bar is read from what was dealt, whatever the kit's name", t["kit"] == "dealt" and t["bar"][:2] == [0, 92],
+          "%s %s" % (t["kit"], t["bar"]))
 
 
 if __name__ == "__main__":

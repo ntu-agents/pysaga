@@ -59,6 +59,7 @@ def native(policy, opponent, episodes, out, seed=1, observability="los", reward=
     from .dataset import lag_arrays, layout_of
     d = PolicyDataset.collect(env, policy, obs, int(episodes), int(seed))
     dynamics = int(jpype.JClass("saga.sim.World").DYNAMICS)
+    bots = jpype.JClass("saga.sim.rl.Bots")
     fields = [str(f) for f in env.obsFieldNames(0)]
     trajectories = []
     for tr in d.trajectories:
@@ -77,7 +78,9 @@ def native(policy, opponent, episodes, out, seed=1, observability="los", reward=
                 frame_skip=int(d.frameSkip), obs_size=int(d.obsSize), n_actions=int(d.totalActions),
                 layout=layout_of(fields, int(d.totalActions), int(d.agents)), fields=fields, dynamics=dynamics,
                 schema=int(jpype.JClass("saga.sim.GameState").SCHEMA),
-                native=dict(policy=policy, opponent=opponent, episodes=int(episodes), seed=int(seed)))
+                native=dict(policy=policy, opponent=opponent, episodes=int(episodes), seed=int(seed)),
+                # The built-in bots' version where one played (the rule a replay file keeps, Bots.isBuiltin)
+                **({"bots": int(bots.VERSION)} if any(bots.isBuiltin(p) for p in (policy, opponent) if p) else {}))
     counts = {str(k): int(d.counts.get(k)) for k in d.counts.keySet()}
     return write_round(trajectories, counts, made, out, name, Pseudonyms(None))
 

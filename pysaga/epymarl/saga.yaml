@@ -49,6 +49,10 @@ env_args:
   # "basic", the weapon strike alone -- what a character has in the real client,
   # so a policy meant to play there (neural:<file>) is trained on it.
   kit: "dealt"
+  # Slots' own abilities and weapon, in place of the kit: {slot: {abilities: [n, ...],
+  # weapon: n}}, either key optional (pysaga's SagaEnv says what each means). Given in
+  # this file only: on the command line it would be a string, which is refused.
+  loadout: null
   # The game mode and, for the team modes, the players a side: duel (1v1 deathmatch),
   # tdm or dom. Every option here must be present for sacred to accept an override
   # of it on the command line ("with env_args.mode=tdm"): a key the yaml lacks is

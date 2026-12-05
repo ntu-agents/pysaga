@@ -310,7 +310,9 @@ reward.
 
 All results are on the basic kit, warrior against warrior, with the `melee` bot as the expert,
 evaluated over 300 to 500 episodes with the clone played greedily. The clones were trained on hundreds
-of thousands of expert decisions, with three or four rounds of DAgger.
+of thousands of expert decisions, with three or four rounds of DAgger. Every figure against
+`kite` was measured before the built-in bots' version 2, in which `kite` stands still between
+its shots, and differs against it now.
 
 **What made cloning work.** Each of these was found by a failure:
 

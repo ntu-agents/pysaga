@@ -27,6 +27,7 @@ to a default and trains a different game from the one you asked for.
 | --- | --- | --- |
 | `mode`, `team_size` | `"duel"`, `2` | [Modes](#modes) |
 | `kit`, `progression` | `"dealt"`, `False` | [What a character starts with](#what-a-character-starts-with) |
+| `loadout` | none | [A loadout of your own](#a-loadout-of-your-own) |
 | `observability` | `"full"`, with a terrain patch of radius 3 | [Choosing what agents perceive](#choosing-what-agents-perceive) |
 | `reward` | `"dense"` | [Rewards](#4-rewards) |
 | `zero_sum` | `"none"` | [A zero-sum game](#a-zero-sum-game) |
@@ -267,6 +268,43 @@ round in the real game. So if you want a policy to play in the game as a bot tha
 like a player ("player mode", [section 9](#9-exporting-evaluating-watching-and-playing-against-a-trained-policy)), train it with
 `kit="basic"` or with `progression=True`. You cannot set both, since `progression=True` already
 starts from the basic strike, and adds learning on top.
+
+### A loadout of your own
+
+`loadout` gives chosen slots their own hotbar and weapon in place of what `kit` gives
+them. Slots it does not name keep the kit's.
+
+```python
+env = SagaEnv(mode="tdm", team_size=2, kit="basic",
+              loadout={0: {"abilities": [0, 81, 82], "weapon": 81},   # an ice warrior
+                       1: {"weapon": 102}})                           # the kit's bar, another weapon
+```
+
+- **`abilities`** is the hotbar in slot order, at most nine ability numbers. Ability 0 is the
+  basic strike. Every other number is the one in parentheses in the
+  [abilities and weapons reference](abilities.md). The bar must be one a character of the
+  slot's type could hold: its own type's abilities, and at most one element. The character
+  takes that element, as if it had learned the bar.
+- **`weapon`** is a weapon's number from the same reference. It must be of the slot's type
+  and of the character's element or neutral. It replaces the starting weapon in the bag, and
+  its bonuses apply as if it had been bought and taken in hand. A character keeps it when it
+  respawns.
+- Either key may be left out. A slot's key may be a number or a numeric string, as a YAML
+  file gives it. With `progression=True`, a loadout may name a weapon but no abilities,
+  since the character learns its own.
+- A loadout the game would refuse raises an error when the environment is made, naming
+  the slot and the reason.
+- In EPyMARL, `loadout` is given in the config file (`env_args.loadout`), not on the
+  command line: a command line can only give a string, which is refused.
+- A replay file records the loadout, so the episode replays the same.
+
+**Bots use their bar's first slot.** The built-in bots ([Bots](#bots)) cast whatever
+ability is in their hotbar's first slot, and only that one. To make a bot swing its
+weapon, put the basic strike (0) first; to make it cast a spell, put that spell first.
+
+A policy trained with a loadout's weapon cannot be exported to play in the game
+([section 9](#9-exporting-evaluating-watching-and-playing-against-a-trained-policy)),
+because a bot in a round starts with its type's first weapon. A loadout's bar alone can.
 
 ### Progression
 
@@ -792,8 +830,8 @@ alongside fixed team mates. The learners are the characters in the remaining slo
 | `hold` | stands still |
 | `chase` | walks toward the nearest enemy, but never attacks |
 | `flee` | runs away from the nearest enemy |
-| `kite` | keeps the nearest enemy 60 to 140 px away, and fires whenever its cooldown allows |
-| `kite:<min>:<max>` | the same, keeping the enemy between *min* and *max* pixels away |
+| `kite` | keeps the nearest enemy 60 to 140 px away, and never farther than its selected shot reaches. It fires whenever its cooldown allows and the shot reaches an enemy it sees, stands still while it recharges, backs away from an enemy nearer than 60 px, and walks closer to one farther away or out of sight. With a selected ability that is no shot (the weapon strike, a sweep, an area), it closes and attacks with it |
+| `kite:<min>:<max>` | the same, keeping the enemy between *min* and *max* pixels away. *max* must be at least 13 px more than *min*, the distance one decision walks at the default decision rate |
 | `capture` | stands on the map's first capture point |
 | `defend` | stands on the map's first capture point, and attacks only enemies that come within 70 px of it |
 | `guard:<slot>` | stays near the character in *slot*, walking round bounce and teleport tiles, and fights enemies that come within 80 px of that character. While that character is dead, it guards that character's spawn point |
@@ -1001,7 +1039,10 @@ python -m pysaga.replay saga_replay.json -o replays.html
 
 writes a page to open in a browser. It shows the map and every character's position,
 health and actions, decision by decision. Each episode is replayed first, and checked
-against its recorded hash.
+against its recorded hash. The file also names the version of the game's rules it was
+played under and, where a built-in bot played, the bots' version. Where either differs from
+the installed version's, the replay says so, and gives it as the reason when a hash is not
+reached.
 
 The page draws each map plainly. Every cell is coloured by the two terrain flags an agent
 observes, as walked and seen through, seen through but not walked (water, a pit, a chasm, a
@@ -1067,7 +1108,7 @@ was trained:
 ## 10. Versions
 
 Each release's RL package, its game client (on the game's
-[downloads repository](https://github.com/svalbrecht/saga-online-client/releases), the release of the same version) and the servers are
+[downloads repository](https://github.com/saga-online/saga-online-client/releases), the release of the same version) and the servers are
 built from one version, named in `PUBLISHED.txt`. A replay file reproduces its recorded hash only with the version that
 recorded it. A policy file trained on an older version refuses to load when the
 observation layout has changed since, and names the field that differs.

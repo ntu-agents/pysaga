@@ -14,6 +14,7 @@ minimum, or simply absent from the hotbar, plus dead and stunned agents. Express
 those is the whole point of the mask.
 """
 
+import numbers
 import numpy as np
 
 from . import bridge
@@ -49,7 +50,7 @@ class SagaEnv(MultiAgentEnv):
     def __init__(self, map_name=DEFAULT_MAP, seed=None, root=None,
                  common_reward=False, reward_scalarisation="sum",
                  observability="full", progression=False, reward="dense",
-                 mode="duel", team_size=2, scripted=None, kit="dealt", map_seed="fixed",
+                 mode="duel", team_size=2, scripted=None, kit="dealt", loadout=None, map_seed="fixed",
                  map_schedule=None, monsters=0, frame_skip=4, normalise=None,
                  time_limit=300, score_limit=None, cutoff=None, lives=5, zero_sum="none", **kwargs):
         """
@@ -126,6 +127,15 @@ class SagaEnv(MultiAgentEnv):
         strike alone, which is what a character has in the real client -- the kit
         a policy needs if it is to play there (neural:<file>).
 
+        loadout gives slots their own abilities and weapon, in place of the kit:
+        {slot: {"abilities": [n, ...], "weapon": n}}, either key optional. abilities
+        are up to nine ability numbers in hotbar order (0 is the weapon strike); the
+        game's built-in bots cast the first. weapon is an equipment number of the
+        slot's type (else its type's cheapest). The game refuses, with the reason, a
+        bar no character could hold, a weapon it could not wield, a slot out of
+        range, and abilities with progression=True. A replay file carries it. From a
+        config file only: on a command line it would be a string, which is refused.
+
         monsters fills the first n of the map's monster homes (0, the default, is
         none): characters the world drives, hostile to every agent, after the
         agents' slots. Each is another block of the observation and another action
@@ -163,7 +173,7 @@ class SagaEnv(MultiAgentEnv):
                 "unknown argument(s) %s -- accepted: %s"
                 % (", ".join(sorted(repr(k) for k in kwargs)),
                    "map_name, seed, root, common_reward, reward_scalarisation, "
-                   "observability, progression, reward, mode, team_size, scripted, kit, map_seed, "
+                   "observability, progression, reward, mode, team_size, scripted, kit, loadout, map_seed, "
                    "map_schedule, monsters, frame_skip, normalise, time_limit, score_limit, cutoff, lives, zero_sum"))
         if map_schedule:
             # The schedule moves on with the environment steps the RUNNER counts:
@@ -199,8 +209,9 @@ class SagaEnv(MultiAgentEnv):
         # line said "tdm" -- the same failure the reward names are strict about,
         # and for the same reason: a run that looked like it measured something it
         # did not.
+        self.loadout = _loadout(loadout)
         scenario = _scenario(Scenario, mode, map_name, team_size, progression, kit, monsters, frame_skip,
-                             time_limit, score_limit, cutoff, lives)
+                             time_limit, score_limit, cutoff, lives, self.loadout)
         self.round = _round_record(scenario)
 
         self.mode = mode
@@ -430,11 +441,7 @@ class SagaEnv(MultiAgentEnv):
 
     def replay_env(self):
         """The options this environment was built with, as a replay file records them."""
-        return {"map_name": self.map_name, "map_seed": self.map_seed, "mode": self.mode, "team_size": self.team_size,
-                "kit": self.kit, "progression": self.progression, "monsters": self.monsters,
-                "frame_skip": self.frame_skip, "observability": self.observability, **self.round,
-                "reward": self.reward_name, "zero_sum": self.zero_sum, "learner": getattr(self, "learner_name", None),
-                "normalise": self.normalise}
+        return _replay_env(self)
 
     def save_replay(self, path="saga_replay.json"):
         """The episode since the last reset, as a saga-replay file.
@@ -448,12 +455,11 @@ class SagaEnv(MultiAgentEnv):
         import json
         if self._replay is None:
             return
+        episodes = [{"world": 0, "seed": self._replay["seed"], "actions": self._replay["actions"],
+                     "hash": int(self._env.hash()), "map": self._replay["map"],
+                     "scripted": {str(k): v for k, v in self.scripted.items()}}]
         with open(path, "w", encoding="utf-8", newline="\n") as f:
-            json.dump({"format": "saga-replay", "version": REPLAY_VERSION, "env": self.replay_env(),
-                       "maps": _map_texts([(self._replay["map"], self._env)]),
-                       "episodes": [{"world": 0, "seed": self._replay["seed"], "actions": self._replay["actions"],
-                                     "hash": int(self._env.hash()), "map": self._replay["map"],
-                                     "scripted": {str(k): v for k, v in self.scripted.items()}}]}, f)
+            json.dump(_replay_file(self, _map_texts([(self._replay["map"], self._env)]), episodes), f)
 
     # --------------------------------------- beyond the EPyMARL interface
 
@@ -486,12 +492,79 @@ class SagaEnv(MultiAgentEnv):
         return int(self._env.hash())
 
 
-KITS = ("dealt", "basic")
-
 # A replay file's version. 2: every episode names its map (source, the generator's
 # seed, simHash), and a map that is a name or a file travels in the file ("maps"),
 # so a shipped map changed or retired later does not change what the file replays.
-REPLAY_VERSION = 2
+def replay_version():
+    """The replay format this build writes and reads: the game's own (ReplayFile.VERSION), never a
+    second number here. 2: every episode names its map; 3: the loadout."""
+    import jpype
+    return int(jpype.JClass("saga.sim.rl.ReplayFile").VERSION)
+
+
+def _replay_file(env, maps, episodes):
+    """A whole replay file, the one writer SagaEnv.save_replay and VecSagaEnv.save_replay share: its
+    format, the game's numbers it was played under (World.DYNAMICS, and Bots.VERSION where an
+    episode plays a built-in bot, Bots.isBuiltin), the options, the maps and the episodes. The
+    numbers refuse nothing: ReplayFile.across says how they differ when the file is read."""
+    import jpype
+    bots = jpype.JClass("saga.sim.rl.Bots")
+    builtin = any(bots.isBuiltin(spec) for e in episodes for spec in e["scripted"].values())
+    return {"format": "saga-replay", "version": replay_version(),
+            "dynamics": int(jpype.JClass("saga.sim.World").DYNAMICS),
+            **({"bots": int(bots.VERSION)} if builtin else {}),
+            "env": _replay_env(env), "maps": maps, "episodes": episodes}
+
+
+def _replay_env(env):
+    """A replay file's "env": the options an environment was built with, the one writer that
+    SagaEnv.replay_env and VecSagaEnv.save_replay share, so an option is recorded once."""
+    return {"map_name": env.map_name, "map_seed": env.map_seed, "mode": env.mode, "team_size": env.team_size,
+            "kit": env.kit, "progression": env.progression,
+            "monsters": env.monsters, "frame_skip": env.frame_skip, "observability": env.observability, **env.round,
+            "reward": env.reward_name, "zero_sum": env.zero_sum, "learner": getattr(env, "learner_name", None),
+            "normalise": env.normalise,
+            # Only where one was given: an older pysaga builds its environment from these options and
+            # refuses one it does not know, so a file without a loadout stays readable by it
+            **({"loadout": {str(k): v for k, v in env.loadout.items()}} if env.loadout else {})}
+
+
+def _loadout(spec):
+    """The loadout option as numbers: {slot: {"abilities": [n, ...], "weapon": n}}, either key
+    optional, a slot's key a number or a numeric string (a yaml's). Only its shape is judged
+    here; what the game allows is the game's to refuse (Scenario.withLoadout, SagaEnv's check),
+    and its reason is passed on."""
+    if spec is None:
+        return {}
+    if isinstance(spec, str):
+        raise ValueError("loadout=%r: a mapping {slot: {abilities, weapon}}, given in a config file or in Python "
+                         "-- a command line gives a string, which cannot say it" % (spec,))
+    if not isinstance(spec, dict):
+        raise TypeError("loadout must be a mapping {slot: {abilities, weapon}}, not %r" % (spec,))
+    def number(v, what):
+        # A whole number, or a string of one (a yaml's key): never a bool, a fraction or a float
+        if isinstance(v, str) and v.strip().lstrip("-").isdigit():
+            return int(v)
+        if isinstance(v, numbers.Integral) and not isinstance(v, bool):
+            return int(v)
+        raise ValueError("loadout: %s %r is no whole number" % (what, v))
+
+    out = {}
+    for slot, entry in spec.items():
+        k = number(slot, "the slot")
+        if k in out:
+            raise ValueError("loadout: slot %d is named twice (%r)" % (k, list(spec)))
+        if not isinstance(entry, dict) or not set(entry) <= {"abilities", "weapon"} or not entry:
+            raise ValueError("loadout: slot %d's %r -- a mapping of abilities (a list of numbers) and/or weapon (a number)" % (k, entry))
+        one = {}
+        if "abilities" in entry:
+            if not isinstance(entry["abilities"], (list, tuple)):
+                raise ValueError("loadout: slot %d's abilities %r is not a list of numbers" % (k, entry["abilities"]))
+            one["abilities"] = [number(a, "slot %d's ability" % k) for a in entry["abilities"]]
+        if "weapon" in entry:
+            one["weapon"] = number(entry["weapon"], "slot %d's weapon" % k)
+        out[k] = one
+    return dict(sorted(out.items()))
 
 
 def _map_entry(jenv):
@@ -510,7 +583,7 @@ def _map_texts(pairs):
 
 
 def _scenario(Scenario, mode, map_name, team_size, progression, kit="dealt", monsters=0, frame_skip=4,
-              time_limit=300, score_limit=None, cutoff=None, lives=5):
+              time_limit=300, score_limit=None, cutoff=None, lives=5, loadout=None):
     """The Java Scenario for a mode -- the one place the mode names are read.
 
     Shared by SagaEnv and VecSagaEnv, so neither can enumerate the modes a second
@@ -527,62 +600,40 @@ def _scenario(Scenario, mode, map_name, team_size, progression, kit="dealt", mon
     unreachable in a team mode, and the episode dealt fixed builds while reporting
     progression=True.
     """
-    # The mode by the game's own list (Scenario.modeOf: saga.map.Modes, "duel" and
-    # underscores accepted); Monster Attack's team_size is its players, monsters=n
-    # its pool (8 if 0)
+    # Every option is the game's to order and to judge (Scenario.build: the mode's agents, the
+    # kit or progression, the loadouts, the monsters, then the round and the decision rate), the
+    # same builder a replay's ReplayPlayer.scenarioOf and a balance run use. Here only Python's
+    # values become Java's, and a refusal of the builder becomes a ValueError, pysaga's word for
+    # an option refused (notes/rl.md, The scenario builder).
+    #
+    # The round: the clock in seconds (time_limit; at its end the mode names the winner and the
+    # episode is TERMINATED), an earlier end at a score (score_limit; the mode's own when None, 0
+    # for none), a cutoff in seconds that TRUNCATES with no winner (None for none), and Monster
+    # Attack's deaths per player. A length the decision rate does not divide is refused, and so
+    # is an episode with no end. The decision rate: ticks of 50 ms a decision, 4 the default; the
+    # scripted bots and the balance tables are fitted to 4.
     import jpype
-    number = int(Scenario.modeOf(str(mode)))
-    if number < 0:
-        names = [str(n) for n in jpype.JClass("saga.map.Modes").NAMES]
-        raise ValueError("unknown mode %r -- one of: duel, %s" % (mode, ", ".join(names)))
-    scenario = Scenario.ofMode(number, map_name, int(team_size or 0))
-    if kit not in KITS:
-        raise ValueError("unknown kit %r -- one of: %s" % (kit, ", ".join(KITS)))
-    if progression and kit == "basic":
-        raise ValueError("kit='basic' is the weapon strike alone with nothing to learn; "
-                         "progression starts from the same strike and earns the rest -- choose one")
-    if progression:
-        scenario = Scenario.withProgression(scenario)
-    elif kit == "basic":
-        # The client character's kit: the weapon strike alone. A policy meant to
-        # play in the real client is trained on this, since the dealt kits are
-        # abilities the client's character does not have.
-        scenario = Scenario.withBasicKit(scenario)
-    if int(monsters) < 0:
-        raise ValueError("monsters=%r: a number of the map's homes to fill, 0 or more" % (monsters,))
-    if int(monsters) > 0:
-        # A third transformation: the map's monsters out, whatever the mode and kit --
-        # in Monster Attack, the size of the pool its spawner fills.
-        scenario = Scenario.withNpcs(scenario, int(monsters))
-    # The decision rate: ticks of 50 ms a decision, 4 the default. An episode stays as long
-    # in game time, and the reward's time term is priced per tick, so another rate is the
-    # same problem at another resolution. The scripted bots and the balance tables are
-    # fitted to 4. A trained policy in a scripted slot decides at its own rate, on the
-    # world's ticks that rate divides, and the environment warns once when rates differ.
-    if int(frame_skip) < 1:
-        raise ValueError("frame_skip=%r: ticks a decision lasts, 1 or more" % (frame_skip,))
-    # The episode's end, the user's to say (Scenario.withRound): the round's clock in seconds
-    # (time_limit; at its end the mode names the winner and the episode is TERMINATED), an
-    # earlier end at a score (score_limit; the mode's own when None, 0 for none), a cutoff in
-    # seconds that TRUNCATES with no winner (None for none), and Monster Attack's deaths per
-    # player. A length the decision rate does not divide is refused, and so is an episode
-    # with no end at all.
-    for name, value in (("time_limit", time_limit), ("cutoff", cutoff)):
-        if value is not None and float(value) < 0:
-            raise ValueError("%s=%r: seconds of game time, 0 or more" % (name, value))
-    if score_limit is not None and int(score_limit) < 0:
-        raise ValueError("score_limit=%r: a score, 0 for none" % (score_limit,))
-    if int(lives) < 1:
-        raise ValueError("lives=%r: Monster Attack's deaths per player, 1 or more" % (lives,))
+    o = jpype.JClass("saga.sim.rl.Scenario$Spec")()
+    o.mode = str(mode)
+    o.map = map_name
+    o.teamSize = int(team_size or 0)
+    o.kit = str(kit)
+    o.progression = bool(progression)
+    Loadout = jpype.JClass("saga.sim.rl.Scenario$Loadout")
+    for slot, one in (loadout or {}).items():
+        bar = one.get("abilities")
+        o.loadout.put(jpype.JInt(int(slot)), Loadout(None if bar is None else jpype.JArray(jpype.JInt)(bar),
+                                                     int(one.get("weapon", -1))))
+    o.monsters = int(monsters)
+    o.timeLimit = float(time_limit or 0)
+    o.scoreLimit = None if score_limit is None else jpype.JObject(int(score_limit), jpype.JClass("java.lang.Integer"))
+    o.cutoff = float(cutoff or 0)
+    o.lives = int(lives)
+    o.frameSkip = int(frame_skip)
     try:
-        round_ticks = int(Scenario.ticksOf(float(time_limit), "time_limit")) if time_limit else 0
-        cut_ticks = int(Scenario.ticksOf(float(cutoff), "cutoff")) if cutoff else 0
-        limit = int(scenario.scoreLimit) if score_limit is None else int(score_limit)
-        scenario = Scenario.withRound(scenario, round_ticks, limit, cut_ticks, int(lives), int(frame_skip))
-    except Exception as e:
-        if isinstance(e, ValueError):
-            raise
-        raise ValueError(str(e).split(": ", 1)[-1]) from None
+        scenario = Scenario.build(o)
+    except jpype.JException as e:
+        raise ValueError(str(e.getMessage())) from None
     return scenario
 
 

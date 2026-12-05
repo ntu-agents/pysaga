@@ -161,20 +161,35 @@ def training_of(env, kw, agent):
     alone, which is also how a run that learns its own build (progression) starts --
     its character type, the ticks a decision lasted, the mode and team size, and for a
     dealt kit the hotbar as the environment dealt it: read from the environment after
-    a reset, so the file holds what training held, not a copy of the rule.
+    a reset, so the file holds what training held, not a copy of the rule. Whether the
+    bar is the basic one is read from that bar too, never from the kit option's name: a
+    loadout (SagaEnv's loadout) deals its own bar whatever the kit says.
+
+    A policy whose agent held another weapon than its type's first is refused: a round
+    deals a bot no weapon, so the bot would play with another than it trained with, and a
+    policy must not differ in silence.
     """
     import jpype
     jenv = env._env
     progression = bool(kw.get("progression", False))
-    kit = "basic" if progression else str(kw.get("kit", "dealt"))
     mode = str(kw.get("mode", "duel"))
     number = int(jpype.JClass("saga.sim.rl.Scenario").modeOf(mode))
     team_size = int(kw.get("team_size", 0)) if jpype.JClass("saga.map.Modes").teams(number) else 0
     env.reset(seed=1)
     slot = int(jenv.slotOf(agent))
+    world = jenv.world()
     stride = int(jpype.JClass("saga.sim.GameState").HOTBAR_STRIDE)
-    hotbar = jenv.world().state().hotbar
-    bar = [int(hotbar[slot * stride + k]) for k in range(stride)] if kit == "dealt" else None
+    hotbar = world.state().hotbar
+    held = [int(hotbar[slot * stride + k]) for k in range(stride)]
+    basic = [int(v) for v in jpype.JClass("saga.sim.World").basicBar()]
+    kit = "basic" if progression or held == basic else "dealt"
+    bar = held if kit == "dealt" else None
+    first = int(world.equipment().startingIndex(int(jenv.type(agent))))
+    if int(world.state().eqpItem[slot]) != first:
+        raise ValueError("agent %d trained with weapon %d, not its type's first (%d): a bot in a round is dealt no weapon, "
+                         "so the policy would play with another -- export it from a run without a loadout weapon"
+                         % (agent, int(world.equipment().get(int(world.state().eqpItem[slot])).number),
+                            int(world.equipment().get(first).number)))
     return dict(kit=kit, type=int(jenv.type(agent)), frame_skip=int(jenv.frameSkip()), mode=mode,
                 team_size=team_size, bar=bar)
 

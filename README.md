@@ -1,7 +1,7 @@
-<p align="center"><img src="docs/logo.png" alt="pySaga" width="327"></p>
+<p align="center"><img src="docs/logo.png" alt="pySaga" width="290"></p>
 
 pySaga is a Python interface and toolset for [EPyMARL](https://github.com/uoe-agents/epymarl) that lets you train multi-agent reinforcement learning (MARL)
-policies for [Saga Online](https://github.com/svalbrecht/saga-online-client), a 2D top-down
+policies for [Saga Online](https://github.com/saga-online/saga-online-client), a 2D top-down
 multiplayer action-RPG.
 In the game, warriors and magicians fight with weapons and abilities on generated maps, in five game modes: Deathmatch, Team Deathmatch, Domination,
 Monster Attack and Capture the Flag. The simulation is deterministic and runs inside your
@@ -22,11 +22,11 @@ A trained policy also plays in the game itself as a bot, so you can play against
 ## Play
 
 1. Install Java 21 or newer.
-2. Download `saga-client.jar` from the game's [downloads repository](https://github.com/svalbrecht/saga-online-client/releases/latest).
+2. Download `saga-client.jar` from the game's [downloads repository](https://github.com/saga-online/saga-online-client/releases/latest).
 3. Double-click it, or run `java -jar saga-client.jar`.
 
 You need an account on a root server, and a network that reaches the root server and
-its game servers, as [its playing guide](https://github.com/svalbrecht/saga-online-client/blob/main/docs/playing.md) explains.
+its game servers, as [its playing guide](https://github.com/saga-online/saga-online-client/blob/main/docs/playing.md) explains.
 
 ## Train
 
@@ -95,5 +95,5 @@ a change to one of those files, open an issue rather than a pull request.
   docs): this repository's [Issues](https://github.com/ntu-agents/pysaga/issues). Give
   pysaga's version (`pip show pysaga`) and, if you can, a seed or a replay file that shows it.
 - **The game** (the client, servers, playing): the downloads repository's
-  [Issues](https://github.com/svalbrecht/saga-online-client/issues), and a report sent from
-  the game, as its [playing guide](https://github.com/svalbrecht/saga-online-client/blob/main/docs/playing.md#reporting-a-problem) explains.
+  [Issues](https://github.com/saga-online/saga-online-client/issues), and a report sent from
+  the game, as its [playing guide](https://github.com/saga-online/saga-online-client/blob/main/docs/playing.md#reporting-a-problem) explains.

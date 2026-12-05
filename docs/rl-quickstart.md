@@ -164,7 +164,8 @@ python -m pysaga.balance --episodes 200 --p1 sample:warrior.policy --p2 melee
 Each line plays 200 seeded episodes, your policy against a bot, in a second or two, and
 prints the win rates. `sample:` draws each action as training did; `neural:` takes the
 best one. Ours won all 200 episodes against `kite`, and all 200 against `melee`, a bot
-it never met in training.
+it never met in training. That was measured against `kite` before the built-in bots'
+version 2, in which `kite` stands still between its shots.
 
 The bots are `melee`, `hold` (stands still), `chase`, `flee`, `kite`, `capture`, `defend`
 and `flag`.
@@ -198,7 +199,7 @@ java -jar saga-client.jar -replay saga_replay.json 0
 ```
 
 with `saga-client.jar` of the same version, from the game's
-[downloads repository](https://github.com/svalbrecht/saga-online-client/releases) (give its path if it is in another
+[downloads repository](https://github.com/saga-online/saga-online-client/releases) (give its path if it is in another
 folder); `0` is the episode, on whatever map it played. Space pauses, and the replay box's arrows step through decisions, change the episode
 (among those played on the same map) and change which player the view follows.
 
@@ -227,7 +228,7 @@ plays with the weapon strike, and its log says so. It can also refuse bots altog
 1. Copy `warrior.policy` into the `policies` folder of your Saga Online folder,
    `~/.saga-online/policies` (`%USERPROFILE%\.saga-online\policies` on Windows).
 2. Join a game server, one in the server list or one you create (see
-   [Starting your own game server](https://github.com/svalbrecht/saga-online-client/blob/main/docs/playing.md#starting-your-own-game-server)).
+   [Starting your own game server](https://github.com/saga-online/saga-online-client/blob/main/docs/playing.md#starting-your-own-game-server)).
 3. In its lobby, press **Add bot**, choose the policy, and in a round with teams its
    team.
 
