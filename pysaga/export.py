@@ -113,6 +113,17 @@ def write_policy(path, tensors, obs, actions, hidden, gru, agents, progression, 
                 training["kit"], training["type"], training["frame_skip"], training["mode"], training["team_size"]))
             if training.get("bar") is not None:
                 f.write("bar %d %s\n" % (len(training["bar"]), " ".join(str(v) for v in training["bar"])))
+            # The macro layout's alone, so a primitive file reads as it always did (NeuralPolicy.Training.space)
+            if training.get("action_space", "primitive") != "primitive":
+                f.write("action_space %s layout_version %d bots_version %d macro_check %d\n" % (
+                    training["action_space"], training["layout_version"], training["bots_version"], training["macro_check"]))
+                for key in ("macro_masks", "macro_interrupts"):
+                    specs = training[key]
+                    if any(len(s.split()) != 1 for s in specs):
+                        raise ValueError("a mask or an interrupt is one word: %r" % (specs,))
+                    f.write("%s %d %s\n" % (key, len(specs), " ".join(specs)))
+                if training.get("mask_dropped"):
+                    f.write("mask_dropped 1\n")
         # The observation standardised for learning (pysaga.normalise), which NeuralPolicy applies
         if normaliser is not None:
             if len(normaliser.obs_mean) != obs:
@@ -154,7 +165,7 @@ def forward(t, gru, x, h):
     return t["fc2.weight"] @ h + t["fc2.bias"], h
 
 
-def training_of(env, kw, agent):
+def training_of(env, kw, agent, drop_mask_fn=False):
     """How the policy was trained, as a bot in a round needs it (NeuralPolicy.Training).
 
     The kit the agent's character held -- "dealt", or "basic" for the weapon strike
@@ -168,6 +179,13 @@ def training_of(env, kw, agent):
     A policy whose agent held another weapon than its type's first is refused: a round
     deals a bot no weapon, so the bot would play with another than it trained with, and a
     policy must not differ in silence.
+
+    Its actions too: the layout, and for the macro layout its version, the masks, the
+    interrupts and the check by name, and the bots' version (a macro's meaning is its
+    executor's). A mask_fn of the environment's own cannot travel in a file, so a policy
+    trained with one is refused, naming the ways out -- the built-in masks, or a Java
+    MaskFunction registered by name (MacroMasks.register) -- unless drop_mask_fn=True,
+    where the file says a mask was dropped and whatever plays it says so.
     """
     import jpype
     jenv = env._env
@@ -190,8 +208,19 @@ def training_of(env, kw, agent):
                          "so the policy would play with another -- export it from a run without a loadout weapon"
                          % (agent, int(world.equipment().get(int(world.state().eqpItem[slot])).number),
                             int(world.equipment().get(first).number)))
-    return dict(kit=kit, type=int(jenv.type(agent)), frame_skip=int(jenv.frameSkip()), mode=mode,
-                team_size=team_size, bar=bar)
+    out = dict(kit=kit, type=int(jenv.type(agent)), frame_skip=int(jenv.frameSkip()), mode=mode,
+               team_size=team_size, bar=bar, action_space=getattr(env, "action_space", "primitive"))
+    if out["action_space"] != "primitive":
+        dropped = getattr(env, "mask_fn", None) is not None
+        if dropped and not drop_mask_fn:
+            raise ValueError("the policy was trained with a mask_fn of its own, which no policy file can hold: train with "
+                             "the built-in masks (masks=...) or a Java MaskFunction registered by name, or export with "
+                             "drop_mask_fn=True, the file then saying a mask was dropped")
+        out.update(layout_version=int(jpype.JClass("saga.sim.rl.MacroActions").VERSION),
+                   bots_version=int(jpype.JClass("saga.sim.rl.Bots").VERSION),
+                   macro_masks=list(env.masks), macro_interrupts=list(env.macro_interrupts),
+                   macro_check=int(env.macro_check), mask_dropped=dropped)
+    return out
 
 
 def env_kwargs(env_args):

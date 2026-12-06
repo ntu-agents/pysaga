@@ -159,6 +159,8 @@ def main():
     zero_sum()
     round_end()
     loadout()
+    macro()
+    epymarl_config()
 
     print("\n" + ("ALL PASS" if fail == 0 else "%d FAILURE(S)" % fail))
     return 1 if fail else 0
@@ -1008,6 +1010,280 @@ def loadout():
     t = training_of(bar_only, {"kit": "basic"}, 0)
     check("its bar is read from what was dealt, whatever the kit's name", t["kit"] == "dealt" and t["bar"][:2] == [0, 92],
           "%s %s" % (t["kit"], t["bar"]))
+
+
+def macro():
+    """The macro layout through pysaga: its options, its masks, the report, a replay, the vectorised
+    environment and the macro-level wrapper (pysaga.macro)."""
+    import json
+    import os
+    import tempfile
+    from pysaga.vec import VecSagaEnv
+    from pysaga.macro import MacroLevel, CONTINUE
+
+    print("\nthe macro layout:")
+    opts = dict(action_space="macro", macro_interrupts=["damaged", ("low_health", 0.3)], masks=[("engage_radius", 600)])
+    env = SagaEnv(**opts)
+    names = env.describe_actions(0)
+    check("describe_actions names every action, continue and stop first",
+          len(names) == env.get_total_actions() and names[:2] == ["continue", "stop"] and "landmark:shop" in names,
+          "%d names, %d actions" % (len(names), env.get_total_actions()))
+    check("the options are recorded as the game reads them",
+          env.masks == ["engage_radius(600)"] and env.macro_interrupts == ["damaged", "low_health(0.3)"], str((env.masks, env.macro_interrupts)))
+
+    refused = []
+    for bad in (dict(action_space="macro", masks=["no_such_mask"]), dict(action_space="macro", macro_interrupts=["in_reach"]),
+                dict(masks=["ready_only"]), dict(action_space="keys")):
+        try:
+            SagaEnv(**bad)
+        except Exception:                       # noqa: BLE001 -- the game's refusal, whatever its class
+            continue
+        refused.append(bad)
+    check("an unknown mask, interrupt or layout, and masks on the primitive layout, are refused", not refused, str(refused))
+
+    # A walk begun: CONTINUE alone until it ends, then the agent decides again
+    env.reset(seed=3)
+    avail = env.get_avail_actions()
+    region = next(a for a, n in enumerate(names) if n.startswith("region:") and avail[0][a])
+    env.step([region, 1])
+    forced = env.get_avail_agent_actions(0)
+    check("a macro running: CONTINUE alone, and the report says so",
+          int(forced.sum()) == 1 and forced[CONTINUE] == 1 and env.at_decision_point()[0] is False and env.decided()[0] is True
+          and env.macro_ticks()[0] > 0, "%d legal, %s %s %s" % (forced.sum(), env.at_decision_point(), env.decided(), env.macro_ticks()))
+    _, _, _, _, info = env.step([CONTINUE, 1])
+    check("the episode's info carries nothing of it", not any(k for k in info if "macro" in k or "decid" in k), str(sorted(info)))
+
+    # A mask of one's own: walks removed; and one that tries to add is held to the base
+    def no_walks(e, agent, mask):
+        for a, n in enumerate(names):
+            if n.startswith(("step:", "region:", "landmark:")):
+                mask[a] = 0
+        return mask
+    walks = SagaEnv(mask_fn=no_walks, **opts)
+    walks.reset(seed=3)
+    m = walks.get_avail_agent_actions(0)
+    check("mask_fn removes what it names", not any(m[a] for a, n in enumerate(names) if n.startswith(("step:", "region:", "landmark:")))
+          and m.sum() >= 2, "%d legal" % m.sum())
+    adds = SagaEnv(mask_fn=lambda e, agent, mask: np.ones_like(mask), **opts)
+    adds.reset(seed=3)
+    plain = SagaEnv(**opts)
+    plain.reset(seed=3)
+    check("and one that adds is held to what the masks before it allow",
+          np.array_equal(adds.get_avail_agent_actions(0), plain.get_avail_agent_actions(0)), "")
+
+    # A replay of a macro episode, rebuilt from its file, reaches its hash
+    rng = np.random.default_rng(7)
+    rec = SagaEnv(**opts)
+    rec.reset(seed=9)
+    for _ in range(80):
+        acts = [int(rng.choice(np.flatnonzero(m))) for m in rec.get_avail_actions()]
+        _, _, term, trunc, _ = rec.step(acts)
+        if term or trunc:
+            break
+    path = os.path.join(tempfile.gettempdir(), "saga-conformance-macro.json")
+    rec.save_replay(path)
+    r = json.load(open(path, encoding="utf-8"))
+    options = {k: v for k, v in r["env"].items() if k != "learner"}
+    again = SagaEnv(**options)
+    again.reset(seed=r["episodes"][0]["seed"])
+    for acts in r["episodes"][0]["actions"]:
+        again.step(acts)
+    check("a macro episode's file names its layout and replays to its hash",
+          r["env"].get("action_space") == "macro" and r["env"].get("macro_interrupts") == ["damaged", "low_health(0.3)"]
+          and "mask_fn_applied" not in r["env"] and again.state_hash() == r["episodes"][0]["hash"],
+          "%d against %d" % (again.state_hash(), r["episodes"][0]["hash"]))
+    import jpype
+    with open(path, encoding="utf-8") as f:
+        read = str(jpype.JClass("saga.sim.rl.ReplayFile").parse(f.read(), "macro.json").space.describe())
+    check("and the game's reader (the client's replay) reads the same options",
+          read == "macro masks=engage_radius(600) interrupts=damaged;low_health(0.3)", read)
+    # Recorded with a mask_fn: the file says one was applied; rebuilt without it, it replays alike
+    fn = SagaEnv(mask_fn=no_walks, **opts)
+    fn.reset(seed=9)
+    for _ in range(60):
+        acts = [int(rng.choice(np.flatnonzero(m))) for m in fn.get_avail_actions()]
+        _, _, term, trunc, _ = fn.step(acts)
+        if term or trunc:
+            break
+    fn.save_replay(path + ".fn")
+    r = json.load(open(path + ".fn", encoding="utf-8"))
+    options = {k: v for k, v in r["env"].items() if k not in ("learner", "mask_fn_applied")}
+    again = SagaEnv(**options)
+    again.reset(seed=r["episodes"][0]["seed"])
+    for acts in r["episodes"][0]["actions"]:
+        again.step(acts)
+    check("one recorded with a mask_fn says one was applied, and replays to its hash without it",
+          r["env"].get("mask_fn_applied") is True and again.state_hash() == r["episodes"][0]["hash"],
+          "%s, %d against %d" % (r["env"].get("mask_fn_applied"), again.state_hash(), r["episodes"][0]["hash"]))
+
+    # The vectorised environment: the same worlds as single ones, its report as arrays; mask_fn refused
+    vec = VecSagaEnv(2, **opts)
+    vec.reset(seed=20)
+    singles = [SagaEnv(**opts) for _ in range(2)]
+    for i, e in enumerate(singles):
+        e.reset(seed=20 + i)
+    same, rng = True, np.random.default_rng(3)
+    for _ in range(40):
+        _, _, avail = vec._read()
+        acts = np.array([[int(rng.choice(np.flatnonzero(m))) for m in avail[w]] for w in range(2)], dtype=np.int32)
+        vec.step(acts)
+        for w, e in enumerate(singles):
+            e.step(list(acts[w]))
+            same &= vec.state_hash(w) == e.state_hash() and list(vec.at_decision_point()[w]) == e.at_decision_point()
+    check("vectorised, every world steps and reports as a single environment", same, "")
+    try:
+        VecSagaEnv(2, mask_fn=no_walks, **opts)
+        vrefused = False
+    except TypeError:
+        vrefused = True
+    check("and refuses a Python mask_fn", vrefused, "")
+
+    try:
+        MacroLevel(VecSagaEnv(2, **opts))
+        vec_refused = ""
+    except TypeError as e:
+        vec_refused = str(e)
+    check("MacroLevel refuses a vectorised environment, by name", "VecSagaEnv" in vec_refused, vec_refused[:80])
+
+    # A dataset's summary counts walk labels alone: an attack's distance is -1, never a walk of 0
+    from pysaga.dataset import write_round
+
+    class _Names(object):
+        def of(self, who):
+            return "player-0001"
+    tr = dict(who="p", bot=False, type=0, actions=np.array([3, 90, 12, 0]), terminated=True, truncated=False,
+              observations=np.zeros((4, 1), np.float32), masks=np.ones((4, 2), np.int8), rewards=np.zeros(4, np.float32),
+              ticks=np.arange(4, dtype=np.int64) * 4, dynamics=np.zeros(4, np.int32), seen_distance=np.full(4, -1, np.int16),
+              diverged=np.zeros(4, np.int8), elapsed_ms=np.full(4, -1, np.int32), late_label=np.zeros(4, np.int8),
+              input_source=np.full(4, -1, np.int8), label_distance=np.array([10, -1, 30, -1], np.int16))
+    out_dir = tempfile.mkdtemp(prefix="saga-conformance-")
+    write_round([tr], {}, dict(fields=["x"]), out_dir, "round", _Names())
+    summary = json.load(open(os.path.join(out_dir, "round.json"), encoding="utf-8"))["episodes"][0]
+    check("a dataset's summary counts walk labels alone, their distances' largest and mean",
+          summary["walk_labels"] == 2 and summary["max_label_distance"] == 30 and summary["mean_label_distance"] == 20.0,
+          str({k: summary[k] for k in ("walk_labels", "max_label_distance", "mean_label_distance")}))
+
+    # The wrapper: one transition per macro, its steps tiling the episode for each agent
+    level = MacroLevel(SagaEnv(cutoff=20, **opts), gamma=0.9)
+    obs, _ = level.reset(seed=5)
+    rng = np.random.default_rng(11)
+    steps, got = 0, []
+    while True:
+        point, avail = level.at_decision_point(), level.get_avail_actions()
+        acts = [int(rng.choice(np.flatnonzero(avail[i]))) if point[i] else CONTINUE for i in range(level.env.n_agents)]
+        obs, rewards, term, trunc, _, done = level.step(acts)
+        steps += 1
+        got += done
+        if term or trunc or steps > 2000:
+            break
+    per = [sum(t["steps"] for t in got if t["agent"] == i) for i in range(level.env.n_agents)]
+    longer = sum(1 for t in got if t["steps"] > 1)
+    check("MacroLevel: one transition per macro, their steps tiling each agent's episode",
+          (term or trunc) and all(p == steps for p in per) and longer > 0 and all(abs(t["discount"] - 0.9 ** t["steps"]) < 1e-9 for t in got),
+          "%d steps, per agent %s, %d transitions of more than one step" % (steps, per, longer))
+
+
+    # A trained macro policy: its file says its actions, Java reads them, and it plays as a bot
+    import jpype
+    from pysaga import export as rl_export
+    NeuralPolicy = jpype.JClass("saga.sim.rl.NeuralPolicy")
+    menv = SagaEnv(map_name=GREENHAVEN, **opts)
+    jenv = menv._env
+    obs, actions, hidden = int(jenv.obsSize()), int(jenv.totalActions()), 8
+    fields = [str(n) for n in jenv.obsFieldNamesOfSlot(0)]
+    rng = np.random.default_rng(13)
+    u = lambda *shape: rng.uniform(-0.3, 0.3, shape).astype(np.float32)
+    t = {"fc1.weight": u(hidden, obs + 1), "fc1.bias": u(hidden), "fc2.weight": u(actions, hidden), "fc2.bias": u(actions),
+         "rnn.weight": u(hidden, hidden), "rnn.bias": u(hidden)}
+    ppath = os.path.join(tempfile.gettempdir(), "saga-conformance-macro.policy")
+    rl_export.write_policy(ppath, t, obs, actions, hidden, False, 2, False, menv.observability, fields, np.array([1.0], np.float32),
+                           False, "conformance macro", training=rl_export.training_of(menv, {}, 0))
+    tr = NeuralPolicy.weights(ppath).training
+    check("a macro policy's file says its actions, the layout's and the bots' versions, and Java reads them",
+          str(tr.space.describe()) == "macro masks=engage_radius(600) interrupts=damaged;low_health(0.3)"
+          and int(tr.layoutVersion) == int(jpype.JClass("saga.sim.rl.MacroActions").VERSION)
+          and int(tr.botsVersion) == int(jpype.JClass("saga.sim.rl.Bots").VERSION) and not bool(tr.maskDropped)
+          and NeuralPolicy.refusal(NeuralPolicy.weights(ppath)) is None,
+          "%s, %d, %d" % (tr.space.describe(), tr.layoutVersion, tr.botsVersion))
+    ended = False
+    for scripted_in in (SagaEnv(map_name=GREENHAVEN, scripted="neural:" + ppath, cutoff=30),
+                        SagaEnv(map_name=GREENHAVEN, scripted="neural:" + ppath, cutoff=30, **opts)):
+        scripted_in.reset(seed=6)
+        for _ in range(scripted_in.episode_limit):
+            _, _, term, trunc, _ = scripted_in.step([1 if scripted_in.action_space == "macro" else 0])
+            if term or trunc:
+                ended = True
+                break
+        if not ended:
+            break
+    check("and plays as a bot, beside a learner of either layout", ended, "")
+    with open(ppath, encoding="utf-8") as f:
+        text = f.read()
+    with open(ppath + ".newer", "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.replace("layout_version %d" % int(tr.layoutVersion), "layout_version %d" % (int(tr.layoutVersion) + 1)))
+    why = NeuralPolicy.refusal(NeuralPolicy.weights(ppath + ".newer"))
+    check("a file of a newer macro layout is refused, saying so", why is not None and "newer than this game's" in str(why), str(why))
+    # An older layout's file: append-only, its indices keep their meaning, but its network has fewer
+    # outputs than this layout has actions. Refused by the count, as any file of another size is
+    short = {k: (v[:-9] if k.startswith("fc2.") else v) for k, v in t.items()}
+    rl_export.write_policy(ppath + ".older", short, obs, actions - 9, hidden, False, 2, False, menv.observability, fields,
+                           np.array([1.0], np.float32), False, "conformance macro", training=rl_export.training_of(menv, {}, 0))
+    why = NeuralPolicy.refusal(NeuralPolicy.weights(ppath + ".older"))
+    check("a file of fewer actions than the layout (an older version's) is refused, naming both counts",
+          why is not None and ("%d actions" % (actions - 9)) in str(why) and str(actions) in str(why), str(why))
+    fenv = SagaEnv(map_name=GREENHAVEN, mask_fn=no_walks, **opts)
+    try:
+        rl_export.training_of(fenv, {}, 0)
+        export_refused = ""
+    except ValueError as e:
+        export_refused = str(e)
+    dropped = rl_export.training_of(fenv, {}, 0, drop_mask_fn=True)
+    rl_export.write_policy(ppath + ".dropped", t, obs, actions, hidden, False, 2, False, fenv.observability, fields,
+                           np.array([1.0], np.float32), False, "conformance macro", training=dropped)
+    check("one trained with a mask_fn is not exported, but with drop_mask_fn its file says a mask was dropped",
+          "drop_mask_fn=True" in export_refused and bool(NeuralPolicy.weights(ppath + ".dropped").training.maskDropped),
+          export_refused[:80])
+
+
+def epymarl_config():
+    """EPyMARL's side of the contract: saga.yaml declares every option the environment takes,
+    since sacred refuses a key it lacks (training.md), and the macro layout comes through the
+    wrapper as a command line hands it over -- its lists as strings."""
+    import inspect
+    import os
+    import re
+    import pysaga
+    from pysaga.epymarl.saga_wrapper import SagaWrapper
+
+    print("\nEPyMARL's config:")
+    yaml_path = os.path.join(os.path.dirname(pysaga.__file__), "epymarl", "saga.yaml")
+    keys, inside = set(), False
+    for line in open(yaml_path, encoding="utf-8"):
+        if re.match(r"^env_args:\s*$", line):
+            inside = True
+            continue
+        if inside and re.match(r"^\S", line):
+            break
+        m = re.match(r"^  (\w+):", line)
+        if inside and m:
+            keys.add(m.group(1))
+    params = set(inspect.signature(SagaEnv.__init__).parameters) - {"self", "kwargs"}
+    # A function cannot be written in a config; the two EPyMARL hands every environment itself
+    missing = sorted(params - keys - {"mask_fn", "common_reward", "reward_scalarisation"})
+    check("saga.yaml declares every option the environment takes", not missing, "missing: %s" % missing)
+    w = SagaWrapper(map_name=GREENHAVEN, action_space="macro", masks="ready_only;engage_radius(600)",
+                    macro_interrupts="damaged;low_health(0.3)", macro_check=0, common_reward=False, reward_scalarisation="sum")
+    w.reset(seed=2)
+    steps = 0
+    for _ in range(30):
+        acts = [int(np.flatnonzero(m)[-1]) for m in w.get_avail_actions()]
+        _, _, term, trunc, _ = w.step(acts)
+        steps += 1
+        if term or trunc:
+            break
+    check("the macro layout through the wrapper, its masks and interrupts as one string each",
+          w.masks == ["ready_only", "engage_radius(600)"] and w.macro_interrupts == ["damaged", "low_health(0.3)"] and steps > 0,
+          "%s %s" % (w.masks, w.macro_interrupts))
 
 
 if __name__ == "__main__":

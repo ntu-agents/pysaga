@@ -21,12 +21,14 @@ teaching, study, evaluation and personal use. You may:
 
 - **Non-commercial.** You may not use the Simulation, or anything made with it, to
   offer a product or service for payment, or in work carried out for a commercial
-  party.
+  party. Research by a commercial party is not commercial use where its results are
+  published. Teaching at a school or university is not commercial use, even where
+  tuition is paid.
 - **As part of pysaga only.** You may not distribute the Simulation, or any part of
   it, apart from the pysaga package, and you may not sell it.
 - **No reverse engineering.** You may not decompile, disassemble or otherwise try to
   recover the source of `saga-sim.jar`.
-- **Attribution.** Publications that use the Simulation should cite the pysaga
+- **Attribution.** Publications that use the Simulation must cite the pysaga
   repository.
 - **Notices.** Keep this licence and the copyright notice with every copy.
 

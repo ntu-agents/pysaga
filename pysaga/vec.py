@@ -27,7 +27,7 @@ makes EPyMARL drive it; any other loop can drive it directly.
 import numpy as np
 
 from . import bridge
-from .env import (DEFAULT_MAP, MODES, _replay_file, _loadout, _episode_info, _map_entry, _map_texts, _observability, _reward,
+from .env import (DEFAULT_MAP, MODES, _replay_file, _loadout, _record_space, _action_space, _episode_info, _map_entry, _map_texts, _observability, _reward,
                   _round_record, _scenario, _scripted_specs, _stats, _zero_sum)
 
 
@@ -38,7 +38,8 @@ class VecSagaEnv(object):
                  observability="full", progression=False, reward="dense",
                  mode="duel", team_size=2, parallel=True, auto_reset=False,
                  scripted=None, kit="dealt", loadout=None, map_seed="fixed", map_schedule=None, monsters=0, frame_skip=4, normalise=None,
-                 time_limit=300, score_limit=None, cutoff=None, lives=5, zero_sum="none", **kwargs):
+                 time_limit=300, score_limit=None, cutoff=None, lives=5, zero_sum="none",
+                 action_space="primitive", masks=None, mask_fn=None, macro_interrupts=None, macro_check=0, **kwargs):
         """The options of SagaEnv, read by the same code, plus:
 
         n_envs      how many worlds
@@ -57,7 +58,9 @@ class VecSagaEnv(object):
 
         A Python reward is refused: it would run per world per step and give back
         most of what the vectorised path saves. A name or a dict of weights runs in
-        Java and costs nothing.
+        Java and costs nothing. A Python mask_fn is refused for the same reason: the
+        built-in masks run in Java. at_decision_point(), decided() and macro_ticks()
+        report per world and learner as arrays.
         """
         if kwargs:
             raise TypeError(
@@ -66,7 +69,11 @@ class VecSagaEnv(object):
                    "n_envs, map_name, seed, root, common_reward, "
                    "reward_scalarisation, observability, progression, reward, "
                    "mode, team_size, parallel, auto_reset, scripted, kit, loadout, map_seed, map_schedule, monsters, frame_skip, normalise, "
-                   "time_limit, score_limit, cutoff, lives, zero_sum"))
+                   "time_limit, score_limit, cutoff, lives, zero_sum, action_space, masks, macro_interrupts, macro_check"))
+        if mask_fn is not None:
+            raise TypeError(
+                "a Python mask_fn runs per world per learner per step; the vectorised "
+                "environment takes the built-in masks by name (masks=...), which run in Java")
         if callable(reward):
             raise TypeError(
                 "a Python reward runs per world per step; the vectorised "
@@ -115,7 +122,8 @@ class VecSagaEnv(object):
         self.scripted = rows
         table = jpype.JArray(jpype.JString, 2)(
             [[row.get(s) for s in range(n_slots)] for row in rows])
-        self._vec = JVecEnv(bridge.repo_root(root), scenario, obs_spec, self.n_envs, table)
+        _record_space(self, action_space, masks, macro_interrupts, macro_check)
+        self._vec = JVecEnv(bridge.repo_root(root), scenario, obs_spec, self.n_envs, table, _action_space(self, None))
         self._vec.setReward(_reward(RewardFunction, reward))
         self._vec.setParallel(bool(parallel))
         self._vec.setAutoReset(bool(auto_reset))
@@ -226,6 +234,25 @@ class VecSagaEnv(object):
         if self._norm is not None:
             obs, state = self._norm.obs(obs), self._norm.state(state)
         return obs, state, avail
+
+    # ------------------------------------------------------- the macro report
+
+    def at_decision_point(self):
+        """(n_envs, n_agents) booleans: whether each learner's next action is its own choice."""
+        return np.asarray(self._vec.atDecisionPoint()).astype(bool).reshape(self.n_envs, self.n_agents)
+
+    def decided(self):
+        """(n_envs, n_agents) booleans: whether the step just taken was each learner's own choice
+        (False after a reset, where no step was taken)."""
+        return np.asarray(self._vec.decided()).astype(bool).reshape(self.n_envs, self.n_agents)
+
+    def macro_ticks(self):
+        """(n_envs, n_agents): the ticks each learner's running macro has run, 0 with none."""
+        return np.asarray(self._vec.macroTicks(), dtype=np.int64).reshape(self.n_envs, self.n_agents).copy()
+
+    def describe_actions(self, agent_id=0):
+        """Every action's name by index, for learner agent_id (SagaEnv.describe_actions)."""
+        return [str(n) for n in self._vec.env(0).actionNames(int(agent_id))]
 
     # ------------------------------------------------------------- extras
 

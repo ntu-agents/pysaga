@@ -78,6 +78,7 @@ def main():
     file_scripted = env_args.pop("scripted", None)       # the first format kept the bots here
     learner = env_args.pop("learner", None) or "learner"  # what trained the learners: a name, not an option
     env_args.pop("normalise", None)   # the learners' input scaling: outside the dynamics, a replay needs no file of it
+    env_args.pop("mask_fn_applied", None)   # a user's mask, which no file holds: the recorded actions never ask it
     if env_args.get("reward") == "custom":
         env_args.pop("reward")
         env_args.pop("zero_sum", None)    # never set beside a Python reward; a file of before has none

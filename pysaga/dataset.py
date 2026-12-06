@@ -91,22 +91,30 @@ def layout_of(fields, n_actions, agents):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
-def convert(round_, observability="los", agents=2, progression=False, reward="ladder", frame_skip=4, root=None):
+def convert(round_, observability="los", agents=2, progression=False, reward="ladder", frame_skip=4, root=None,
+            action_space="primitive"):
     """A round's trajectories, from its state record with this build: a list of dicts of arrays, the counts,
     and what they were made under. Observations, masks, rewards and labels are this build's, on the recorded
-    states lifted into this build's schema (saga.sim.StateRecord): a round of an older build converts too."""
+    states lifted into this build's schema (saga.sim.StateRecord): a round of an older build converts too.
+
+    action_space names the labels' layout: "primitive" (every input), or "macro" (a click's goal
+    labelled by its action -- a walk by the nearest walk that would begin there, its distance in
+    label_distance -- an economy action, CONTINUE; a window the player moved or cast in by the
+    keys ends the trajectory, counted). A round recorded before clicks were recorded as goals is
+    refused in the macro layout."""
     path = record_path(round_)
     bridge.start_jvm(root)
     import jpype
     import jpype.imports                                # noqa: F401
     from saga.sim import StateRecord
-    from saga.sim.rl import RoundDataset, Observability, RewardFunction
+    from saga.sim.rl import RoundDataset, Observability, RewardFunction, ActionLayout
 
     rec = StateRecord.Round(jpype.JClass("java.io.File")(str(path)))
     game = jpype.JClass("java.io.File")(str(pathlib.Path(bridge.repo_root(root), "game")))
     worlds = rec.worlds(game)
     d = RoundDataset.convert(rec, worlds, _observability(Observability, observability), int(agents),
-                             bool(progression), _reward(RewardFunction, reward), int(frame_skip))
+                             bool(progression), _reward(RewardFunction, reward), int(frame_skip),
+                             ActionLayout.of(str(action_space)))
     dynamics = int(rec.get("dynamics"))
     out = []
     for tr in d.trajectories:
@@ -127,6 +135,7 @@ def convert(round_, observability="los", agents=2, progression=False, reward="la
         counts["map_differs: the round's map compiles to another simHash in this build"] = 1
     fields = [str(f) for f in d.fields] if d.fields is not None else []
     made = dict(observability=str(observability), agents=int(agents), progression=bool(progression),
+                action_space=str(action_space),
                 reward=reward if isinstance(reward, (str, dict)) else str(reward), frame_skip=int(frame_skip),
                 obs_size=int(d.obsSize), n_actions=int(d.totalActions),
                 layout=layout_of(fields, int(d.totalActions), int(agents)), fields=fields,
@@ -151,15 +160,19 @@ def lag_arrays(tr):
     (frame_skip x 50 on a machine keeping up), -1 for a trajectory's first decision and where
     the recording has no times. late_label: 1 where the label's input was seen in an earlier
     window than the decision's, so the observation is newer than the state the player acted on.
-    input_source: what made the labelled input -- 0 pressed by the player, 1 steered by the game
-    toward the player's click, 2 a bot's policy -- or -1 where the label is no input of the
-    player's or the recording does not say (saga.sim.InputSource).
+    input_source: who decided the labelled input -- 0 the player (a key, a press's cast, a click
+    itself), 1 the game carrying out a goal (a click's or a bot's macro), 2 a bot's policy (its
+    own choice, a macro it chose included) -- or -1 where the label is no input of the player's
+    or the recording does not say (saga.sim.InputSource). label_distance: in the macro
+    layout, how far in pixels a click's point lies from the walk that labels it (the nearest the
+    layout would begin); -1 where the label is no walk, and throughout in the primitive layout.
     """
     return dict(seen_distance=np.asarray(tr.seenDistance, dtype=np.int16),
                 diverged=np.asarray(tr.apart, dtype=np.int8),
                 elapsed_ms=np.asarray(tr.elapsedMs, dtype=np.int32),
                 late_label=np.asarray(tr.late, dtype=np.int8),
-                input_source=np.asarray(tr.source, dtype=np.int8))
+                input_source=np.asarray(tr.source, dtype=np.int8),
+                label_distance=np.asarray(tr.labelDistance, dtype=np.int16))
 
 
 class Pseudonyms:
@@ -233,7 +246,7 @@ def write_round(trajectories, counts, made, out, name, names):
                         fields=np.array(made["fields"], dtype=str),
                         seen_distance=cat("seen_distance"), diverged=cat("diverged"),
                         elapsed_ms=cat("elapsed_ms"), late_label=cat("late_label"),
-                        input_source=cat("input_source"),
+                        input_source=cat("input_source"), label_distance=cat("label_distance"),
                         terminals=terminals, timeouts=timeouts, episode=episode)
     meta = dict({k: v for k, v in made.items() if k != "fields"}, counts=counts, episodes=[
         dict(player=names.of(t["who"]), bot=t["bot"], type=t["type"], decisions=len(t["actions"]),
@@ -249,6 +262,12 @@ def write_round(trajectories, counts, made, out, name, names):
              decisions_with_elapsed_ms=int((t["elapsed_ms"] >= 0).sum()),
              max_elapsed_ms=int(t["elapsed_ms"].max(initial=-1)),
              late_labels=int(t["late_label"].sum()),
+             # The macro layout's walk labels: how many, and how far their clicks lay from the walk that names
+             # them (fixed cells and steps: a label is the nearest walk that would begin), before training on them
+             walk_labels=int((t["label_distance"] >= 0).sum()),
+             max_label_distance=int(t["label_distance"].max(initial=-1)),
+             mean_label_distance=(float(t["label_distance"][t["label_distance"] >= 0].mean())
+                                  if (t["label_distance"] >= 0).any() else -1.0),
              # What made the labels: pressed, steered toward a click, a bot's
              inputs_pressed=int((t["input_source"] == 0).sum()),
              inputs_from_click=int((t["input_source"] == 1).sum()),
@@ -384,6 +403,7 @@ def main(argv=None):
     ap.add_argument("--reward", default="ladder")
     ap.add_argument("--frame-skip", type=int, default=4)
     ap.add_argument("--progression", action="store_true")
+    ap.add_argument("--action-space", default="primitive", help="the labels' layout: primitive or macro")
     ap.add_argument("--pseudonyms", help="the account-to-pseudonym file, kept with the recordings")
     ap.add_argument("--raw", action="store_true", help="also export each stitched recording, names replaced")
     ap.add_argument("--dynamics", help="only rounds of these dynamics, e.g. 3 or 3,4 (World.DYNAMICS when recorded)")
@@ -399,7 +419,8 @@ def main(argv=None):
         if wanted is not None and v["dynamics"] not in wanted:
             print("Dataset: %s left out -- dynamics %d, not %s" % (r, v["dynamics"], a.dynamics))
             continue
-        trajectories, counts, made = convert(r, a.observability, a.agents, a.progression, a.reward, a.frame_skip)
+        trajectories, counts, made = convert(r, a.observability, a.agents, a.progression, a.reward, a.frame_skip,
+                                             action_space=a.action_space)
         layouts.add(made["layout"])
         name = "round-%04d" % k
         meta = write_round(trajectories, counts, made, out, name, names)

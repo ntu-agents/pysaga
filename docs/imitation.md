@@ -273,6 +273,21 @@ recorded play:
   than what the player acted on and may already show the input's effect, so you may want
   to drop those rows.
 
+A recorded round can also be labelled in the [macro action space](rl-reference.md#the-macro-action-space)
+(`--action-space macro`). A decision where the player clicked is labelled with the click: an
+attack or a cast on a character exactly, a walk by the nearest walk an agent could begin there,
+since regions are fixed cells and steps are two blocks long. `label_distance` holds how far,
+in pixels, the click lay from that walk, and the JSON file gives each episode's number of walk
+labels and their largest and mean distance, so you can see how approximate a round's walks
+are before training on them. A shop, learning or item action is its own label, and every
+other decision is continue. A decision where the player moved or cast with the keys has no
+macro that stands for it, so the episode is cut there and a new one begins after it. A bot
+that played the macro action space is labelled with its own choices exactly, its walks at
+distance 0. A bot of the primitive action space is left out. The observation's macro block
+shows the macro the player had chosen before the decision, as the environment shows it,
+however many ticks later the choice reached the other players. A round recorded before clicks
+were recorded is refused in this action space.
+
 Each episode in the JSON file also names its player's `input_delay`: how many ticks ahead
 that player's actions were sent to the other players, a setting each player chooses (1 by
 default, at most 10). It is one value for the whole episode, since a player who comes back
@@ -294,12 +309,12 @@ print(agreement[slow].mean(), agreement[(d["seen_distance"] >= 0) & ~slow].mean(
 
 One more array says what made each input:
 
-- `input_source` is 0 where the player pressed the labelled input (a key, or the cast a
-  mouse press makes at once), 1 where the game steered it toward the player's click (a
-  walk to a clicked point, an attack on a clicked enemy, a walk to a shop), 2 where a bot's
-  policy decided it, and -1 where the label is a no-op or the recording does not say. The
-  steered inputs are the game's code acting for the player, so a study of the players' own
-  play may want to drop or condition on them.
+- `input_source` says who decided the labelled input: 0 the player (a key, the cast a mouse
+  press makes at once, or a click itself), 1 the game carrying out a goal (the steps of a walk
+  to a clicked point, an attack on a clicked enemy, a walk to a shop, or a bot's macro), 2 a
+  bot's policy (its own choice, a macro it chose included), and -1 where the label is a no-op or
+  the recording does not say. The inputs a goal carried out are the game's code acting for the
+  player, so a study of the players' own play may want to drop or condition on them.
 
 A dataset played headlessly (`native`) has no network. Its `seen_distance` and `elapsed_ms`
 are -1, its two flags 0 and its `input_source` -1 throughout.

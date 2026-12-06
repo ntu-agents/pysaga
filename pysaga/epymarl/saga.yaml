@@ -107,6 +107,19 @@ env_args:
   # writes it into the policy file, which NeuralPolicy applies, so an export plays as the
   # run trained.
   normalise: null
+  # The actions: "primitive" (every action one input, a key or a click's single step) or
+  # "macro" (a player's clicks followed until they end: steps, regions, landmarks, a cast on
+  # a character, a use; between an agent's decision points its mask is CONTINUE alone).
+  # The macro layout's own: masks narrow what it offers at a decision, by name with a
+  # parameter in brackets, as a list here or one string separated by ";" on a command line
+  # (with env_args.masks="ready_only;engage_radius(600)"); macro_interrupts make a decision
+  # point while a macro runs (damaged | enemy_seen | ally_down | low_health(f)), the same
+  # two forms; macro_check makes one every k decisions (0: never). An unknown name is
+  # refused. A Python mask_fn is pysaga's alone: a config cannot hold a function.
+  action_space: "primitive"
+  masks: []
+  macro_interrupts: []
+  macro_check: 0
 
 # The saga PPO learner's own (learner=saga_ppo_learner, pysaga.epymarl.saga_learner): the
 # actor's and the critic's learning rates (null: EPyMARL's lr), and the environment steps

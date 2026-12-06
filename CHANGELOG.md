@@ -3,6 +3,65 @@
 What changed in each version of pySaga, newest first. A version's number is the game's
 it simulates.
 
+## 0.3.1796 (2026-12-06)
+
+### Added
+
+- A second action space, `action_space="macro"`: a player's clicks. A step, a walk to one of
+  64 fixed regions or to a landmark (a shop, a start point, a capture point, a flag), an
+  attack on a character followed until it ends, a cast on an ally, an untargeted use, and the
+  same learning, shopping and item actions. The game carries a macro out over many decisions;
+  between an agent's decision points its mask holds continue alone. `macro_interrupts`
+  (`damaged`, `enemy_seen`, `ally_down`, `low_health(f)`) and `macro_check` make it decide
+  sooner, `masks` narrows what it is offered (thirteen named masks), and `mask_fn` sets a custom
+  mask. The mask works out no route: a macro chosen that cannot be carried out does nothing,
+  and the agent decides again. `describe_actions()` names every action; `at_decision_point()`,
+  `decided()` and `macro_ticks()` report per agent, outside the episode's info. On `SagaEnv` and
+  `VecSagaEnv` (which refuses `mask_fn`), and in EPyMARL's config, where several masks or
+  interrupts are one string separated by `;`.
+- `pysaga.MacroLevel`: one transition per agent and macro, its reward summed and discounted
+  over the macro's steps, for independent learners.
+- A policy trained in the macro action space records it, its masks and interrupts in its file
+  and plays by them, as a bot and in a scripted slot. Its export is refused while the
+  environment has a `mask_fn`, unless `drop_mask_fn=True`, and the file then says a mask was
+  dropped.
+- `pysaga.dataset` labels a recorded round in the macro action space (`action_space`,
+  `--action-space macro`): a click as its macro, a walk by the nearest walk the space offers,
+  with `label_distance` and each episode's walk labels in the summary. A bot that played the
+  macro action space is labelled with its own choices exactly.
+
+### Changed
+
+- A replay file's format is version 4, and it names the macro action space where an episode
+  played in it. An older pySaga does not read such a file.
+- The simulation's licence permits a commercial party's research whose results are published,
+  and teaching at a school or university where tuition is paid. Publications that use it must
+  cite the pysaga repository.
+
+### Fixed
+
+- With more than one learner, the masks of `get_avail_actions` and of `VecSagaEnv` gave every
+  learner but the last the last learner's targets: a learner's targeted casts were offered or
+  refused by another character's list. Every version since 0.2.1082 has it. A trained policy
+  playing in the game, which is asked one agent at a time, had the right mask.
+- In Monster Attack, once a monster's slot had been freed, a learner's targeted action could aim
+  at another character than the one its observation and its mask named, or at none. It now
+  aims at the character of the block it names. A replay of a Monster Attack episode recorded
+  by an earlier version may no longer reach its hash.
+
+### Compatibility
+
+| | 0.3.1796 | 0.3.1742 |
+| --- | --- | --- |
+| Rules | 3 | 3 |
+| State schema | 1 | 1 |
+| Action space | 1 | 1 |
+| Observation layout | 32351223be38 | 32351223be38 |
+| Content tables | b6c1c95f0742 | b6c1c95f0742 |
+| Built-in bots | 2 | 2 |
+
+Its simulation is the game's 0.3.1796.
+
 ## 0.3.1742 (2026-12-05)
 
 ### Added

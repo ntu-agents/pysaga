@@ -128,12 +128,12 @@ python src/main.py --config=ippo --env-config=saga with \
   250,000 steps; EPyMARL saves nothing unless asked.
 
 Every few seconds the log prints the latest evaluation. `test_win_team1_mean` is your
-warrior's win rate, `test_return_mean` its return. On our test laptop the run took
-about 75 seconds, and the win rate went:
+warrior's win rate, `test_return_mean` its return. On our test computer (an Apple M4 Pro)
+the run took about 80 seconds, and the win rate went:
 
-| steps | 72,000 | 181,000 | 298,000 | 415,000 |
-| --- | --- | --- | --- | --- |
-| win rate | 66% | 87% | 92% | 100% |
+| steps | 82,000 | 303,000 | 534,000 | 712,000 | 988,000 |
+| --- | --- | --- | --- | --- | --- |
+| win rate | 27% | 52% | 73% | 83% | 80% |
 
 Everything a run writes is under `results/`, its settings and figures in
 `results/sacred/` and its networks in `results/models/<run>/<step>/`. Add
@@ -163,9 +163,8 @@ python -m pysaga.balance --episodes 200 --p1 sample:warrior.policy --p2 melee
 
 Each line plays 200 seeded episodes, your policy against a bot, in a second or two, and
 prints the win rates. `sample:` draws each action as training did; `neural:` takes the
-best one. Ours won all 200 episodes against `kite`, and all 200 against `melee`, a bot
-it never met in training. That was measured against `kite` before the built-in bots'
-version 2, in which `kite` stands still between its shots.
+best one. Ours won 164 of the 200 episodes against `kite` (82%), and all 200 against
+`melee`, a bot it never met in training.
 
 The bots are `melee`, `hold` (stands still), `chase`, `flee`, `kite`, `capture`, `defend`
 and `flag`.

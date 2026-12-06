@@ -1,11 +1,11 @@
 Published from the development repository by ./run-local.sh publish.
 Edit these files there; the next publish rewrites them.
 
-build: 7203c6fa-20261205002752
-version: 0.3.1742
+build: e4ddc3e9-20261207013002
+version: 0.3.1796
 demo state hash: 2218577362867853710
 compatibility: dynamics=3 schema=1 actions=1 layout=32351223be38 content=b6c1c95f0742 bots=2
-date: 2026-12-05 08:15
+date: 2026-12-07 01:34
 
 published paths:
   .github/workflows/wheel.yml
@@ -42,6 +42,7 @@ published paths:
   pysaga/epymarl/vec_runner.py
   pysaga/export.py
   pysaga/imitate.py
+  pysaga/macro.py
   pysaga/normalise.py
   pysaga/offline.py
   pysaga/replay.py

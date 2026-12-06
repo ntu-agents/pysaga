@@ -52,8 +52,24 @@ class SagaEnv(MultiAgentEnv):
                  observability="full", progression=False, reward="dense",
                  mode="duel", team_size=2, scripted=None, kit="dealt", loadout=None, map_seed="fixed",
                  map_schedule=None, monsters=0, frame_skip=4, normalise=None,
-                 time_limit=300, score_limit=None, cutoff=None, lives=5, zero_sum="none", **kwargs):
+                 time_limit=300, score_limit=None, cutoff=None, lives=5, zero_sum="none",
+                 action_space="primitive", masks=None, mask_fn=None, macro_interrupts=None, macro_check=0, **kwargs):
         """
+        action_space is "primitive" (the default: every action a single input, a key or a
+        click's one step) or "macro" (a player's clicks: a step, a walk to a region or a
+        landmark, a cast on a character followed until it ends, an untargeted use, and the
+        same shop, learning and item actions). A macro runs over many decisions; while it
+        runs, an agent's mask is CONTINUE alone, and it decides again when the macro ends,
+        when one of `macro_interrupts` fires ("damaged", "enemy_seen", "ally_down",
+        "low_health(0.3)"), or every `macro_check` decisions (0: never). describe_actions()
+        names every action. `masks` narrows what the macro layout offers at a decision,
+        built-in masks by name, a parameter in brackets or as a tuple ("ready_only",
+        ("engage_radius", 400)), or one string of them separated by ";" (a command line's
+        form: "ready_only;engage_radius(400)"); `mask_fn(env, agent_id, mask) -> mask` is a mask of your
+        own, applied after them, which can only remove actions. An unknown name is refused.
+        at_decision_point(), decided() and macro_ticks() report per agent; nothing of it
+        is in the episode's info.
+
         zero_sum makes what the sides receive sum to zero, applied to whatever `reward`
         gives, after the win is priced: "none" (the default, the reward as it is),
         "opponents" (each agent's reward less the mean over the other sides of each side's
@@ -174,7 +190,8 @@ class SagaEnv(MultiAgentEnv):
                 % (", ".join(sorted(repr(k) for k in kwargs)),
                    "map_name, seed, root, common_reward, reward_scalarisation, "
                    "observability, progression, reward, mode, team_size, scripted, kit, loadout, map_seed, "
-                   "map_schedule, monsters, frame_skip, normalise, time_limit, score_limit, cutoff, lives, zero_sum"))
+                   "map_schedule, monsters, frame_skip, normalise, time_limit, score_limit, cutoff, lives, zero_sum, "
+                   "action_space, masks, mask_fn, macro_interrupts, macro_check"))
         if map_schedule:
             # The schedule moves on with the environment steps the RUNNER counts:
             # the vectorised runner calls VecSagaEnv.advance, and nothing tells a
@@ -232,7 +249,9 @@ class SagaEnv(MultiAgentEnv):
             self.observability = str(obs_spec.name())
         self.progression = bool(progression)
 
-        self._env = JSagaEnv(bridge.repo_root(root), scenario, obs_spec)
+        _record_space(self, action_space, masks, macro_interrupts, macro_check)
+        space = _action_space(self, mask_fn)
+        self._env = JSagaEnv(bridge.repo_root(root), scenario, obs_spec, space)
         self.map_seed = str(map_seed)
         if self.map_seed != "fixed":
             self._env.setMapSource(map_name, self.map_seed)    # refused here, by name, if no map
@@ -386,6 +405,25 @@ class SagaEnv(MultiAgentEnv):
     def get_total_actions(self):
         return self._n_actions
 
+    def describe_actions(self, agent_id=0):
+        """Every action's name, by index, for learner agent_id: the layout's groups
+        ("move:N", "use_on:a1" / "region:3,2", "use_on:4:a1", "learn:7", ...), a target
+        named by the slot its observation block describes."""
+        return [str(n) for n in self._env.actionNames(int(agent_id))]
+
+    def at_decision_point(self):
+        """Per learner, whether its next action is its own choice: always in the primitive
+        layout; in the macro layout False while a macro runs between its decision points."""
+        return [bool(self._env.atDecisionPoint(i)) for i in range(self.n_agents)]
+
+    def decided(self):
+        """Per learner, whether the step just taken was its own choice and not a forced CONTINUE."""
+        return [bool(self._env.decided(i)) for i in range(self.n_agents)]
+
+    def macro_ticks(self):
+        """Per learner, the ticks its running macro has run, 0 with none."""
+        return [int(self._env.macroTicks(i)) for i in range(self.n_agents)]
+
     # ------------------------------------------------------------- extras
 
     def describe_obs(self, agent_id=0):
@@ -524,9 +562,81 @@ def _replay_env(env):
             "monsters": env.monsters, "frame_skip": env.frame_skip, "observability": env.observability, **env.round,
             "reward": env.reward_name, "zero_sum": env.zero_sum, "learner": getattr(env, "learner_name", None),
             "normalise": env.normalise,
+            # The macro layout only, with what decides which recorded actions count (its interrupts
+            # and check). A user's mask_fn cannot travel: the file says one was applied, and a reader
+            # drops the flag -- the recorded actions never ask a mask again, so the episode replays
+            **({"action_space": env.action_space, "masks": env.masks, "macro_interrupts": env.macro_interrupts,
+                "macro_check": env.macro_check} if env.action_space != "primitive" else {}),
+            **({"mask_fn_applied": True} if getattr(env, "mask_fn", None) is not None else {}),
             # Only where one was given: an older pysaga builds its environment from these options and
             # refuses one it does not know, so a file without a loadout stays readable by it
             **({"loadout": {str(k): v for k, v in env.loadout.items()}} if env.loadout else {})}
+
+
+def _spec(item, what):
+    """A mask's or an interrupt's name as the game reads it: "name", "name(p)", or a tuple (name, p, ...)."""
+    if isinstance(item, str):
+        return item
+    if isinstance(item, (tuple, list)) and item and isinstance(item[0], str):
+        params = []
+        for p in item[1:]:
+            if not isinstance(p, numbers.Real) or isinstance(p, bool):
+                raise ValueError("%s %r: a parameter is a number, not %r" % (what, item[0], p))
+            params.append(repr(int(p)) if float(p).is_integer() else repr(float(p)))
+        return "%s(%s)" % (item[0], ",".join(params))
+    raise ValueError("%s is a name or a tuple (name, parameter, ...), not %r" % (what, item))
+
+
+def _specs(items, what):
+    """Masks or interrupts as a list of names, or one string of them separated by ";" -- the form a command
+    line gives (sacred hands a list there over as a string): "ready_only;engage_radius(600)"."""
+    if not items:
+        return []
+    if isinstance(items, str):
+        return [s.strip() for s in items.split(";") if s.strip()]
+    return [_spec(i, what) for i in items]
+
+
+def _record_space(env, action_space, masks, macro_interrupts, macro_check):
+    """The action space's options as an environment records them: the one place both environments read them."""
+    env.action_space = str(action_space)
+    env.masks = _specs(masks, "a mask")
+    env.macro_interrupts = _specs(macro_interrupts, "an interrupt")
+    env.macro_check = int(macro_check or 0)
+
+
+def _action_space(env, mask_fn):
+    """The game's ActionSpace from the options _record_space recorded: refused, by the game, for an
+    unknown layout, mask or interrupt, and for masks on the primitive layout. A mask_fn becomes a
+    MaskFunction the game calls in its combiner, after the named masks, with the state the actions
+    meet; whatever it adds is taken back."""
+    import jpype
+    from saga.sim.rl import ActionSpace, ActionLayout
+    layout = ActionLayout.of(env.action_space)
+    if layout == ActionLayout.PRIMITIVE:
+        if env.masks or env.macro_interrupts or env.macro_check or mask_fn is not None:
+            raise ValueError("masks, mask_fn, macro_interrupts and macro_check are the macro layout's (action_space=\"macro\")")
+        return ActionSpace.PRIMITIVE
+    space = ActionSpace.macro(jpype.JArray(jpype.JString)(env.masks), jpype.JArray(jpype.JString)(env.macro_interrupts),
+                              env.macro_check)
+    env.mask_fn = mask_fn
+    if mask_fn is None:
+        return space
+    if not callable(mask_fn):
+        raise TypeError("mask_fn is a function (env, agent_id, mask) -> mask")
+
+    @jpype.JImplements("saga.sim.rl.MacroMasks$MaskFunction")
+    class _MaskFn(object):
+        @jpype.JOverride
+        def apply(self, runner, m):
+            slot = int(runner.self())
+            agent = next(k for k in range(env.n_agents) if env.slot_of(k) == slot)
+            out = np.asarray(mask_fn(env, agent, np.asarray(m, dtype=np.int64).copy())).astype(np.int32)
+            if out.shape != (len(m),):
+                raise ValueError("mask_fn returned %s values, not %d" % (out.shape, len(m)))
+            m[:] = out.tolist()
+
+    return space.withUser(_MaskFn())
 
 
 def _loadout(spec):

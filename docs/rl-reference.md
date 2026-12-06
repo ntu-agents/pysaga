@@ -27,6 +27,7 @@ to a default and trains a different game from the one you asked for.
 | --- | --- | --- |
 | `mode`, `team_size` | `"duel"`, `2` | [Modes](#modes) |
 | `kit`, `progression` | `"dealt"`, `False` | [What a character starts with](#what-a-character-starts-with) |
+| `action_space`, `masks`, `mask_fn`, `macro_interrupts`, `macro_check` | `"primitive"`, none, none, none, `0` | [The macro action space](#the-macro-action-space) |
 | `loadout` | none | [A loadout of your own](#a-loadout-of-your-own) |
 | `observability` | `"full"`, with a terrain patch of radius 3 | [Choosing what agents perceive](#choosing-what-agents-perceive) |
 | `reward` | `"dense"` | [Rewards](#4-rewards) |
@@ -397,6 +398,99 @@ line of sight to it. Characters earn coins by killing. A kill pays the victim's 
 plus a random 0 to 10, and a monster pays its own reward ([Monsters](#monsters)). The bag has 20 slots. It also holds the character's weapon, which
 cannot be used as an item. Only one of the two timed items (11 and 12) can be active at a
 time.
+
+### The macro action space
+
+`action_space="macro"` replaces the list above with a player's clicks: a walk, an attack
+on a character that goes on until it ends, a spell cast on an ally, an untargeted use, and
+the same learning, shopping and item actions. Each such **macro** runs over many decisions
+while the game carries it out, the way it carries out a player's click: it walks round
+obstacles, closes in on its target, and stops when it arrives.
+
+| index | action |
+| --- | --- |
+| 0 | **continue**: keep the running macro; with none, stand |
+| 1 | **stop**: end the running macro and stand |
+| 2-9 | **step** two blocks (32 px) N, NE, E, SE, S, SW, W or NW, by a safe route, then stop |
+| 10-73 | **go to region** *r*: the map is cut into a fixed grid of 8 x 8 cells of 256 px from its top left corner, numbered row by row; the walk goes to the cell's centre, or to the nearest point near it that can be walked to |
+| 74-81 | **go to landmark**: the nearest shop, the nearest of the team's start points, capture points 0-3 (domination), the team's own flag and the nearest enemy flag (capture the flag). A flag the agent does not see is not offered |
+| 82 to 81 + 9*t* | **slot** *s* **on character** *k* (index 82 + 9*k* + *s*): on an enemy, chase it and attack with hotbar slot *s* until it dies, leaves or is lost from sight; on an ally, walk close and cast slot *s* on it once |
+| 82 + 9*t* to 90 + 9*t* | **use slot** *s*: cast its untargeted ability now |
+| 91 + 9*t* to 178 + 9*t* | learn, place, clear, spend, buy and use an item, in the same order as in the list above |
+
+So a duel has 188 actions. `describe_actions(agent_id)` names every index ("region:3,2",
+"use_on:4:a1", ...), and character *k* is the one block *k* of the observation describes.
+
+**Decision points.** While a macro runs, the mask holds **continue** alone, so a learner
+that steps the environment as usual meets a single legal action between its real choices.
+An agent decides again when its macro ends, when one of its `macro_interrupts` fires, or
+every `macro_check` decisions (0, the default: never). A learning, buying or spending
+action takes effect at once and leaves the agent at a decision point. The interrupts are
+`"damaged"` (its health fell), `"enemy_seen"` (a character not known to be an ally came
+into view), `"ally_down"` (an ally whose health it sees died) and `"low_health(f)"` (its
+health fell below the share *f*). Each reads only the agent's own last two observations.
+The observation gains a block at its end: whether a macro runs, its kind, its point (for
+a walk), its slot and its target. A macro's last action is a stop. The block still shows
+the macro after the tick of that stop, and it is gone after the next tick. So where a macro
+stops on a decision's last tick, the agent still sees it at the next decision, which is a
+decision point all the same. A learning, buying or spending action leaves the block as it
+was. A recorded round's macro dataset reads the same rule.
+
+**Masks.** At a decision point the mask offers what can be tried, with no route worked out:
+every step, the regions on the map, the landmarks the map and the mode have (a flag only
+where the agent sees it), casts whose ability can hurt the enemy or help the ally on
+characters the agent perceives, and uses the game would allow now. Whether a walk reaches
+its point, or a walk reaches the character, is decided when the macro begins. A macro that
+cannot be carried out does nothing: the agent's observation shows no macro running, and it
+decides again at its next step. So the mask does not tell which places or characters a walk
+can reach; what a chosen walk does still shows it. An action the mask refuses makes
+nothing if it is chosen anyway, where in the primitive action space the world is left to
+refuse it. `masks` narrows the mask further,
+by name, with a parameter in brackets or as a tuple:
+
+| mask | removes |
+| --- | --- |
+| `in_range` | casts on characters out of the ability's reach (no chasing) |
+| `engage_radius(px)` | casts on characters farther than *px* |
+| `ready_only` | every cast while the agent's cooldown runs |
+| `enemies_only` | casts on allies |
+| `no_continue` | continue, while anything else is legal |
+| `near_regions(n)` | regions more than *n* cells away |
+| `safe_routes` | walks whose only route crosses a bounce or a teleport pad (lava, like water, is never walked on) |
+| `can_begin` | macros that would make nothing if chosen: a walk to where the agent stands or that no route reaches, a cast on a character no walk reaches. It works out the route of every walk and cast offered, at each decision point only, which costs little. Use it for a policy that plays greedily, as a bot does, which should never choose a macro that does nothing |
+| `no_shop`, `no_items`, `no_progression` | those groups |
+| `movement_only`, `combat_only` | everything but walks, or everything but casts |
+
+`mask_fn=f(env, agent_id, mask)` is a mask of your own, applied after the named ones. It can
+only remove actions, and when the masks leave nothing, continue stays legal. On an EPyMARL
+command line, write several masks or interrupts as one string separated by `;`
+(`env_args.masks="ready_only;engage_radius(600)"`). `VecSagaEnv` refuses `mask_fn`, as it
+refuses a Python reward.
+
+**What each agent did.** `at_decision_point()`, `decided()` and `macro_ticks()` give, per
+learner, whether its next action is its own choice, whether the last one was, and how long
+its macro has run. They are not in the episode's `info`.
+
+**The decision horizon.** A forced continue is still a step for a learner. Two ways shorten
+the horizon a learner backs up through:
+- a longer `frame_skip`: the game carries out a macro inside a decision, so an agent can
+  choose, say, once a second, and every EPyMARL algorithm works unchanged;
+- `pysaga.MacroLevel(env, gamma)`, which gives an independent learner one transition per
+  agent and macro, its reward summed and discounted over the macro's steps. It defines no
+  joint transition, so it is not for a mixer or a central critic.
+
+**Speed.** The macro action space steps about half as fast as the primitive one in one
+world, and about a third as fast over 64 worlds. The named masks run at decision points
+only and cost little.
+
+**Left out.** These were considered and not built; ask if you need one:
+- masks, `mask_fn`, interrupts and `macro_check` on the primitive action space;
+- an interrupt when the target is lost (losing sight of the target ends its attack already)
+  and one when a target comes within reach (no observation states an ability's reach);
+- a policy file of an older macro action space played with its newer actions masked: it is
+  refused, as a file of another size is;
+- a trained macro bot in a round recording its macros, so a dataset in the macro action
+  space leaves bots out.
 
 ## 3. Observations
 
@@ -1021,7 +1115,10 @@ python -m pysaga.export results/models/<run>/<step> -o warrior.policy --check 20
 
 `--check` runs the exported network in Java and in NumPy side by side, and reports any
 disagreement. A policy file records the observation layout it was trained on, and
-cannot be loaded into an environment laid out differently.
+cannot be loaded into an environment laid out differently. A policy trained with a `mask_fn` of your own
+cannot carry it in its file: its export is refused, unless you pass `drop_mask_fn=True` to
+`pysaga.export.training_of`, and then the file says a mask was dropped and the game says so
+whenever it plays the policy. The named masks travel in the file.
 
 **Evaluate** it against the bots, or one policy against another, on seeded episodes:
 
@@ -1111,4 +1208,6 @@ Each release's RL package, its game client (on the game's
 [downloads repository](https://github.com/saga-online/saga-online-client/releases), the release of the same version) and the servers are
 built from one version, named in `PUBLISHED.txt`. A replay file reproduces its recorded hash only with the version that
 recorded it. A policy file trained on an older version refuses to load when the
-observation layout has changed since, and names the field that differs.
+observation layout has changed since, and names the field that differs. A policy trained in
+the macro action space records it, its masks and interrupts in its file and plays by them;
+a file of a newer macro action space, or of another number of actions, is refused.
