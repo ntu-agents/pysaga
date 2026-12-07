@@ -203,6 +203,9 @@ class Pseudonyms:
 NAMELESS = {"build", "content", "dynamics", "schema", "map", "simhash", "maptext", "round", "anchor",
             "localslot", "over", "dropped", "diverged", "joins", "inputdelay"}
 NAMED = {"slot", "stitched", "install", "joined"}
+# A raw part's keys that a stitched round never holds: refused by pseudonymise by name, since a
+# raw part is no dataset's input and its account numbers never leave in one.
+RAWONLY = {"account"}
 
 
 def pseudonymise(text, names):
@@ -212,6 +215,8 @@ def pseudonymise(text, names):
     for line in text.split("\n"):
         if line.startswith("H "):
             key = line.split(" ", 2)[1]
+            if key in RAWONLY:
+                raise ValueError("a recording's header %r is a raw part's, which a stitched round never holds -- pseudonymise passes no raw part on" % key)
             if key not in NAMELESS and key not in NAMED:
                 raise ValueError("a recording's header %r is not known to hold no name -- pseudonymise cannot pass it on" % key)
         if line.startswith("H slot "):

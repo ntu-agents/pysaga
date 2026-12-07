@@ -3,6 +3,26 @@
 What changed in each version of pySaga, newest first. A version's number is the game's
 it simulates.
 
+## 0.3.1822 (2026-12-07)
+
+### Changed
+
+- Making a bot key (`-makebotkey`) needs an account whose email is confirmed; the game's
+  account page sends the link to confirm it.
+
+### Compatibility
+
+| | 0.3.1822 | 0.3.1814 |
+| --- | --- | --- |
+| Rules | 3 | 3 |
+| State schema | 1 | 1 |
+| Action space | 1 | 1 |
+| Observation layout | 32351223be38 | 32351223be38 |
+| Content tables | b6c1c95f0742 | b6c1c95f0742 |
+| Built-in bots | 2 | 2 |
+
+Its simulation is the game's 0.3.1822.
+
 ## 0.3.1814 (2026-12-07)
 
 ### Changed

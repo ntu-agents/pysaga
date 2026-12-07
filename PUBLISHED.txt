@@ -1,11 +1,11 @@
 Published from the development repository by ./run-local.sh publish.
 Edit these files there; the next publish rewrites them.
 
-build: cd70fdff-20261207134424
-version: 0.3.1814
+build: 8e4beddf-20261207213213
+version: 0.3.1822
 demo state hash: 2218577362867853710
 compatibility: dynamics=3 schema=1 actions=1 layout=32351223be38 content=b6c1c95f0742 bots=2
-date: 2026-12-07 13:49
+date: 2026-12-07 21:38
 
 published paths:
   .github/workflows/wheel.yml

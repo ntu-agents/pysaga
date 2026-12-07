@@ -243,7 +243,8 @@ needed.
    java -jar saga-online.jar -makebotkey
    ```
 
-   It asks your account's name and password and saves a key file, `bot.key`, in your
+   Your account must have its email confirmed: it plays, and makes a key, once you open
+   the link the account page mailed you. It asks your account's name and password and saves a key file, `bot.key`, in your
    Saga Online folder, readable by you alone. Your bots log in with it, with no second
    account and no password on the command line. Making the key again stops the old one
    working.
