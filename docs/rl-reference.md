@@ -440,7 +440,10 @@ was. A recorded round's macro dataset reads the same rule.
 every step, the regions on the map, the landmarks the map and the mode have (a flag only
 where the agent sees it), casts whose ability can hurt the enemy or help the ally on
 characters the agent perceives, and uses the game would allow now. Whether a walk reaches
-its point, or a walk reaches the character, is decided when the macro begins. A macro that
+its point, or a walk reaches the character, is decided when the macro begins, on the game as
+it stands at the decision, which is what the macro reads as it starts; the mask offers what
+the step the action lands on allows. So on the step a character comes back to life, an attack
+on it, or any macro of the agent itself, is offered and does nothing. A macro that
 cannot be carried out does nothing: the agent's observation shows no macro running, and it
 decides again at its next step. So the mask does not tell which places or characters a walk
 can reach; what a chosen walk does still shows it. An action the mask refuses makes
@@ -1149,13 +1152,13 @@ shows no tiles. The same file plays in the real game, drawn as the game draws it
 its graphics and sound:
 
 ```
-java -jar saga-client.jar -replay saga_replay.json
+java -jar saga-online.jar -replay saga_replay.json
 ```
 
 This works for an episode on any map, whether one that comes with the game, a map file of your
 own (the replay file carries its text) or a generated map (rebuilt from its spec and
 seed). It needs the game client of the same version as the pysaga that recorded the file.
-`java -jar saga-client.jar -replay saga_replay.json 3` plays episode 3. During the
+`java -jar saga-online.jar -replay saga_replay.json 3` plays episode 3. During the
 replay, Space pauses and resumes; the arrows in the replay window step through decisions,
 switch between the episodes played on the same map, and change which character the view
 follows.

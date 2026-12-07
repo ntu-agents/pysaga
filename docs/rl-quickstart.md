@@ -194,10 +194,10 @@ The same file plays in the game itself, drawn as the game draws it, with the spr
 sounds:
 
 ```
-java -jar saga-client.jar -replay saga_replay.json 0
+java -jar saga-online.jar -replay saga_replay.json 0
 ```
 
-with `saga-client.jar` of the same version, from the game's
+with `saga-online.jar` of the same version, from the game's
 [downloads repository](https://github.com/saga-online/saga-online-client/releases) (give its path if it is in another
 folder); `0` is the episode, on whatever map it played. Space pauses, and the replay box's arrows step through decisions, change the episode
 (among those played on the same map) and change which player the view follows.
@@ -240,7 +240,7 @@ needed.
 2. Make your account's bot key, once:
 
    ```
-   java -jar saga-client.jar -makebotkey
+   java -jar saga-online.jar -makebotkey
    ```
 
    It asks your account's name and password and saves a key file, `bot.key`, in your
@@ -250,7 +250,7 @@ needed.
 3. Join the server yourself, then start the bot in a terminal:
 
    ```
-   java -jar saga-client.jar -headless -botkey -server "<server name>" \
+   java -jar saga-online.jar -headless -botkey -server "<server name>" \
        -team 1 -spawn 1 -policy sample:warrior.policy
    ```
 

@@ -22,8 +22,8 @@ A trained policy also plays in the game itself as a bot, so you can play against
 ## Play
 
 1. Install Java 21 or newer.
-2. Download `saga-client.jar` from the game's [downloads repository](https://github.com/saga-online/saga-online-client/releases/latest).
-3. Double-click it, or run `java -jar saga-client.jar`.
+2. Download `saga-online.jar` from the game's [downloads repository](https://github.com/saga-online/saga-online-client/releases/latest).
+3. Double-click it, or run `java -jar saga-online.jar`.
 
 You need an account on a root server, and a network that reaches the root server and
 its game servers, as [its playing guide](https://github.com/saga-online/saga-online-client/blob/main/docs/playing.md) explains.

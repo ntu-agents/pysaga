@@ -20,8 +20,8 @@ mix -- replay_viewer.html (beside this file) with the data embedded. Each map is
 every cell coloured by whether it can be walked and seen through, which is what an agent
 perceives of the terrain, with its points marked. The package carries none of the game's
 pictures. To watch an episode as the game draws it, with its sprites and sounds, play the
-file in the client: java -jar saga-client.jar -replay FILE [N] (./run-local.sh replay FILE [N]
-in a checkout).
+file in the game client, the jar its downloads repository releases: java -jar <the jar> -replay
+FILE [N] (./run-local.sh replay FILE [N] in a checkout).
 """
 
 import argparse

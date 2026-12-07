@@ -118,7 +118,7 @@
   var W, H, img = new Image(), mapPng = null;
   // Each map is drawn plain: every cell by whether it can be walked and seen through, as an agent
   // perceives the terrain, and its points. The game's pictures are not in the package: the client
-  // plays a replay file as the game draws it (java -jar saga-client.jar -replay FILE).
+  // plays a replay file as the game draws it (java -jar <the game's jar> -replay FILE).
   var KEY = '<span><i style="background:#d8d2bf"></i>walked and seen through</span>' +
     '<span><i style="background:#7aa7c7"></i>seen through, not walked (water, a pit, a chasm, a cliff, a trunk, a fence)</span>' +
     '<span><i style="background:#3a3833"></i>neither (a wall, a house, a boulder)</span>' +

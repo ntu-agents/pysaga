@@ -3,6 +3,33 @@
 What changed in each version of pySaga, newest first. A version's number is the game's
 it simulates.
 
+## 0.3.1814 (2026-12-07)
+
+### Changed
+
+- The worlds of a `VecSagaEnv` on one map share what the game reads of it: the macro action
+  space steps about 8% faster over 64 worlds.
+- The game client the docs name is now `saga-online.jar`, from the same downloads repository.
+
+### Fixed
+
+- A macro chosen on the step a character comes back to life no longer begins and ends at once:
+  an attack on that character, or any macro of the agent itself, does nothing there, and the
+  agent decides again at its next step. `can_begin` no longer offers them.
+
+### Compatibility
+
+| | 0.3.1814 | 0.3.1796 |
+| --- | --- | --- |
+| Rules | 3 | 3 |
+| State schema | 1 | 1 |
+| Action space | 1 | 1 |
+| Observation layout | 32351223be38 | 32351223be38 |
+| Content tables | b6c1c95f0742 | b6c1c95f0742 |
+| Built-in bots | 2 | 2 |
+
+Its simulation is the game's 0.3.1814.
+
 ## 0.3.1796 (2026-12-06)
 
 ### Added
