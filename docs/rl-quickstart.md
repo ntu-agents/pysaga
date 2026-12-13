@@ -69,7 +69,7 @@ What it shows:
 - **The default game is a duel** on the map Stoneybridge, a warrior (agent 0) against a
   magician (agent 1). `scripted={1: "melee"}` gives the magician to one of the game's
   own bots, so you control the warrior alone and `n_agents` is 1.
-- **Each decision**, an agent gets an observation of 293 numbers (itself, the other
+- **Each decision**, an agent gets an observation of 388 numbers (itself, the other
   characters, the ground around it) and picks one of 109 actions (move, stop, select an
   ability, use it, learn, buy, use an item). `get_avail_actions` says which are allowed
   now.

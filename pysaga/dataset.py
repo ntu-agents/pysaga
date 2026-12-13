@@ -446,8 +446,13 @@ def main(argv=None):
         print("Dataset: %s -> %s, %d episode(s), %d decisions" % (r, name, len(meta["episodes"]), sheet[-1]["decisions"]))
     names.save()
     out.mkdir(parents=True, exist_ok=True)
+    # The observation function's version of the build that converted every round (ObsEncoder.VERSION):
+    # the observations are its, whatever build recorded a round
+    bridge.start_jvm()
+    import jpype
+    observation = int(jpype.JClass("saga.sim.rl.ObsEncoder").VERSION)
     bridge.write_text(out / "datasheet.json", json.dumps(dict(
-        rounds=sheet, counts=total, observability=a.observability, agents=a.agents, reward=a.reward,
+        rounds=sheet, counts=total, observation=observation, observability=a.observability, agents=a.agents, reward=a.reward,
         frame_skip=a.frame_skip, progression=a.progression, layouts=sorted(layouts), rules=DATASHEET), indent=1) + "\n")
     print("Dataset: %d round(s) written to %s, with datasheet.json" % (len(sheet), out))
 

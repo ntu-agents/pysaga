@@ -73,6 +73,8 @@ watch in a browser or in the game itself, are all in [docs/rl-quickstart.md](doc
 | --- | --- |
 | [docs/rl-quickstart.md](docs/rl-quickstart.md) | a tutorial: install, train an agent with EPyMARL, measure it, watch it, play against it |
 | [docs/rl-reference.md](docs/rl-reference.md) | the RL package in full, with the environment, every option and the tools |
+| [docs/llm-vlm-vla.md](docs/llm-vlm-vla.md) | large models as players (LLMs, VLMs and VLAs), their time and its clocks |
+| [docs/jax.md](docs/jax.md) | the game's rules in JAX: an export, JaxMARL and Mava, a replay of an episode played in JAX |
 | [docs/imitation.md](docs/imitation.md) | learning from an expert: behaviour cloning, DAgger, offline RL, IPPO started from a clone |
 | [docs/abilities.md](docs/abilities.md) | every ability and weapon, with its numbers |
 | [docs/maps/](docs/maps/) | the map format, its schema, and a prompt for writing maps with a language model |

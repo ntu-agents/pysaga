@@ -4,9 +4,13 @@ env_args:
   # The map: a map of the game ("Stoneybridge"), a map file ("/path/map.json"), or
   # one the generator makes ("gen:forest:trees=120", "@seed" optional).
   map_name: "Stoneybridge"
-  # How often the map changes: "fixed" (one map) or "episode" (a generated map for
-  # every episode, its seed drawn from the episode's).
+  # How often the map changes: "fixed" (one map), "episode" (a generated map for
+  # every episode, its seed drawn from the episode's) or "set" (map_set_size maps
+  # the generator makes from map_name, an episode of seed s playing map s mod K).
+  # A list as map_name is a set of those maps.
   map_seed: "fixed"
+  # A set's number of maps, with map_seed "set": null, the default (64); at most 1024.
+  map_set_size: null
   # A curriculum over maps, for the vec runner: "0:gen:arena|2000000:gen:forest"
   # plays each source from that many environment steps on. Null: map_name throughout.
   map_schedule: null
@@ -59,8 +63,9 @@ env_args:
   # refused as "Added new config entry that is not used anywhere".
   mode: "duel"
   team_size: 2
-  # The reward, by name: dense (the default) | sparse | ladder | zero, or a dict of
-  # weights over kill, death, damage_dealt, damage_taken, time, win, score, ...
+  # The reward, by name: dense (the default) | sparse | ladder | zero, or weights
+  # over kill, death, damage_dealt, damage_taken, time, win, score, ... as text,
+  # "damage_dealt:0.01,kill:5" (a dict is refused on the command line).
   # ladder pays the win at the end of the episode and is meant for gamma=0.995.
   reward: "dense"
   # Makes what the sides receive sum to zero, applied to whatever the reward gives, after
@@ -101,6 +106,9 @@ env_args:
   score_limit: null
   cutoff: null
   lives: 5
+  # The ability pool: the most casts live at once in a world. null is the game's own (64);
+  # fewer steps faster, and a cast into a full pool is refused.
+  pool: null
   # The inputs standardised for learning (pysaga.normalise): a file of fixed statistics,
   # fitted once from data, which the environment applies to the observations and the
   # state it returns -- actor and critic alike. null is the raw observation. pysaga.export
@@ -120,6 +128,9 @@ env_args:
   masks: []
   macro_interrupts: []
   macro_check: 0
+  # The learners that may be given no decision (-1) at a step: a large model's, which
+  # pysaga.models plays; a learner trained here decides at every step.
+  awaits: null
 
 # The saga PPO learner's own (learner=saga_ppo_learner, pysaga.epymarl.saga_learner): the
 # actor's and the critic's learning rates (null: EPyMARL's lr), and the environment steps

@@ -3,6 +3,188 @@
 What changed in each version of pySaga, newest first. A version's number is the game's
 it simulates.
 
+## 0.3.2432 (2026-12-13)
+
+### Added
+
+- Large models play characters (`pysaga.models`): `ModelEnv` asks each model when its character
+  is free and lands its answer after its latency, a fallback playing in between; `ModelRunner`
+  calls the models under a clock (`"paused"`, `"fixed:<ms>"` or `"measured"`). An observation
+  gives the fields by name, the legal actions by name and the time a decision is given. An
+  episode replays exactly, with no model.
+- `awaits`: the learners whose action at a step may be -1, no decision. A replay file records it.
+- Images for models (`ModelEnv(image=...)`): each observation carries the character's plain frame,
+  drawn from its observation, and the frames kept between its questions with their ticks;
+  `pysaga.frames.FrameStack` stacks them.
+- The game look (`image=dict(look="game")`): frames drawn with the game's own pictures by the game's
+  client in a process beside pysaga, showing only what the character observes.
+  `python -m pysaga.fetch_client` fetches the client for an installed pysaga.
+- The game look with the HUD (`image=dict(look="game", hud=True)`): the character's own ability
+  bar, with its selection and cooldown, and its health, strength and intelligence bars, laid over
+  its view as a player's window shows them.
+- The game's rules also run in JAX (`pysaga.jaxenv`), which steps many worlds at once on a GPU,
+  with environments for JaxMARL (`SagaJaxMARL`) and Mava (`SagaMava`). It covers duels, team
+  deathmatch, domination, capture the flag and Monster Attack with every ability and item, with
+  progression and with the map's monsters, on every shipped map and on generated maps, and gives
+  the game's own result step for step.
+- The JAX version plays a set of maps (`map_seed="set"`, or a list in `map_name`): each episode
+  on one map of the set, chosen by its key.
+- The JAX version plays trained opponents that draw their actions (`sample:`), decide at their
+  own rate, are bound by their fields' names (`:lenient`) or were trained with progression.
+- The JAX version plays trained opponents of either action space beside learners of either.
+- The JAX version plays every built-in bot as an opponent.
+- The JAX version plays the macro action space (`action_space="macro"`); a macro action runs as it
+  does in the game.
+- An episode played in JAX is saved as the game's replay file (`pysaga.jaxenv.replay.save`), each
+  episode by its actions and the state it ended in, which holds its seed; `pysaga.replay` plays it
+  and checks it to its hash.
+- `VecSagaEnv.export(folder)` writes a scenario's export (`.sagax`) for the JAX version. An export
+  written by another version, or of a scenario the JAX version cannot play, is refused with the
+  reason.
+- `pool`: the most abilities and timed items in use at once in a world, 64 by default. A cast
+  or a timed item used when the pool is full is refused. A replay file records it.
+- A dataset's `datasheet.json` names the version of the observation its rounds were converted
+  with (`observation`).
+- `python -m pysaga.epymarl.check_vec_runner <checkout> --device cuda` (or `mps`) checks the
+  vectorised runner with its batch and policy on that device.
+- `reward` takes weights as text, `"damage_dealt:0.01,kill:5"`, which a command line can pass
+  (EPyMARL's `with env_args.reward=...`). A reward of weights is named by that text
+  (`reward_name`).
+- A set of maps: `map_name` takes a list of maps, and `map_seed="set"` with `map_set_size` (64 by
+  default, at most 1,024) a set of maps generated from one `gen:` spec. An episode of seed `s`
+  plays map `s` mod the set's size.
+- A replay file records where each episode started and the file each trained opponent played.
+  An episode whose opponent's file has changed since is refused with the reason.
+- `VecSagaEnv.describe_obs(i, agent_id)` describes world `i`'s observation of a learner by its
+  fields' names, and `obs_field_names(agent_id)` names the fields.
+
+### Changed
+
+- The observation shows what the learner's own hotbar holds: each slot's ability by its place in
+  the ability tree, its row and tier as a cast is named (`slot:0:row` ... `slot:8:tier`), 0 for an
+  empty slot. The critic's state holds every character's.
+- The world's state records each character's last cast: its ability, where its picture stands
+  and its tick. No observation or critic's state holds it.
+- Each round `imitate.dagger` returns also gives its clone's agreement with the expert by the
+  expert's margin (`margin_agreed`, `margin_disagreed`), as `imitate.run` gives them with a shadow.
+- The observation shows the objectives: the learner's own deaths in every mode; in domination, a
+  place for each capture point (where it is, which team holds it, which team is capturing it and
+  the count); in every mode with teams, each team's score and the score limit; and in Monster
+  Attack, the players' deaths, the lives and the players present. The critic's state holds the
+  same. The own block grows from 120 numbers to 197.
+- Domination on a map with more than 8 capture points is refused, with the map and its count in
+  the message.
+- With `auto_reset=True`, a world's `episode_info` and `get_stats` after the step that ended its
+  episode give the ended episode's figures and winner, not the new episode's; `episode_seed` gives
+  the seed of the episode under way; and `save_replay` writes each world's episode since its last
+  reset, automatic or not, which replays to its hash.
+- Every named reward (`dense`, `sparse`, `zero`, `ladder`) is a weighted sum of the reward terms,
+  the same one a dictionary of weights gives. The rewards are the same, but a reward of zero may
+  now be `-0.0` where it was `0.0`, or the reverse.
+- `zero_sum` computes in single precision, in a fixed order, so a zero-sum reward's last digits
+  may differ from before.
+- An action that is an order -- selecting a slot, using an ability, learning, placing, clearing,
+  spending a point, buying, using an item -- now takes effect at the start of the step, on the
+  state the agent observed. Moving and stopping take effect as before. A cast lands one tick
+  sooner than it did.
+- Each order has the conditions it has for a player: a stunned or thrown agent may buy, use an
+  item and spend points, and a dead one may select a slot, learn, place, clear and spend. The
+  action mask offers them so. An agent can use an ability from the step after the one it comes
+  back to life on, not on that step.
+- In the macro action space an attack on a character who comes back to life on the next step is
+  no longer offered.
+- The simulation computes in integers alone, and a fraction of the content tables is a whole
+  number of hundredths. A state moves only where a floating-point result did: a resistance's
+  share at a tie of a half, a bounce's heading off the eight compass directions, the experience
+  to the next level past level 35, and a damage past 32,767, which is now held there instead of
+  wrapping.
+- A view cone decides in whole numbers too. A character exactly on the edge of a cone of 180
+  degrees or more is now seen.
+- Each element of an observation and of the state is one division of two whole numbers, so
+  a value may differ from before in the last bit of a float.
+- Every random draw of the simulation is a function of the seed, the step, where it is drawn
+  and what it is drawn for, never of the draws made before it. An episode of a given seed
+  plays out differently than before: its random start, the monsters' strolls, stands and
+  picks, the Monster Attack spawner's choices and a kill's credits. A sampling policy
+  (sample:) draws another sequence for a given seed.
+- A state record holds the episode's seed in place of the random generator's position.
+- `low_health(f)` takes its share to two places at most, and a finer one is refused. A mask's
+  parameter is a whole number.
+- A character walks at most 495 pixels a second, whatever its buffs, equipment and potion add;
+  no character of today's content walks faster. The speed an observation shows is unchanged.
+- No step depends on the order its characters and abilities are handled in. Abilities running in
+  the same step act on the state the step found, and their effects on one character are combined:
+  changes to a figure are added and the figure is held to its bounds once. A state moves where two
+  effects met on one character in one step, for example a heal and a drain on a character near
+  full health.
+- A character pulled by two pulses in one step walks one straight line of their combined length,
+  so a pulled character's path can differ by a pixel or two from before.
+- Orders of one step are judged on the state the step found. When more abilities and timed items
+  are started than the pool has room for, the characters listed first get them and the others'
+  are refused.
+- Experience earned in one step is worked out from the levels at the step's start and added at
+  its end, and a Monster Attack hunter picks from the targets as the step found them.
+- A thrown character that hits a wall turns back on an axis it moves along, and a throw
+  starting on ground that cannot be walked stops at the first wall.
+- An opponent `skillup:<bot>` takes one of the game's built-in bots alone. A trained policy
+  (`neural:<file>`) inside it is refused with the reason.
+- An opponent `guard:<slot>` or `attack:<slot>` naming no slot of the scenario, and a `capture` or
+  `defend` opponent where a map of the scenario, or of its set, has no capture point, are refused
+  when the opponent or the map is set.
+- A replay file names a map file by its name alone and plays it from the map's text it carries,
+  so a replay plays from any folder. An export names no folder of its own, so one scenario run
+  from two folders makes one export.
+- A dataset names a trained policy by its file's name alone, without its folder.
+
+### Fixed
+
+- `describe_obs` gives the raw values where `normalise` is given, as documented. It gave the
+  normalised ones.
+- A character thrown nearly horizontally into a wall's top or bottom edge died at once; it now
+  bounces back once.
+- `runner=vec` runs on a GPU (`use_cuda=True`). It stopped at its first step, the environment's
+  values being on another device than the batch.
+- A replay file of an environment with a reward of weights replays; a file written before by such
+  an environment still cannot.
+
+### Compatibility
+
+The rules, the state schema and the content tables moved, and the observation function has a
+number of its own; the action space is unchanged. The table below
+gives each number, this release's and the last's.
+
+- The rules: an order takes effect at the start of a step, with its own conditions, and a
+  player in a round starts knowing the weapon strike; the simulation computes in integers; a
+  walk has a top speed; every random draw is keyed by the seed, the step and what it is drawn
+  for; no step depends on the order its characters and abilities are handled in; a thrown
+  character turns back on an axis it moves along.
+- The state schema: a state record of the last release's schema is read and lifted, its
+  resistance and a retaliation's amount becoming hundredths.
+- The content tables hold the same numbers, a fraction's column renamed for hundredths
+  (`rFactor100`) and a shot's speed given to two places.
+- Trained policies: the observation function's number rises and the observation is wider. A
+  policy file names the observation function it was trained on, and this release refuses one
+  trained on the last release's or one that names none: a policy trained before needs training
+  again.
+- Datasets: a round's `dynamics` is the rules' number it was recorded with, the table's Rules, so
+  a round recorded from this version on has the new one. `--dynamics` and
+  `offline.load(dirs, dynamics={...})` choose by it.
+- Replays: a replay file reaches its recorded hash with the version that wrote it. Played with
+  this version, an episode may end on another hash, which is said. A replay file's format moved:
+  an older version refuses a new file with its reason, and this version reads every older file.
+
+| | 0.3.2432 | 0.3.1822 |
+| --- | --- | --- |
+| Rules | **9** (changed) | 3 |
+| State schema | **4** (changed) | 1 |
+| Action space | 1 | 1 |
+| Observation layout | **8edaf1354cb4** (changed) | 32351223be38 |
+| Observation function | **4** (changed) | not recorded |
+| Content tables | **7712db7920dc** (changed) | b6c1c95f0742 |
+| Built-in bots | 2 | 2 |
+
+Its simulation is the game's 0.3.2432.
+
 ## 0.3.1822 (2026-12-07)
 
 ### Changed

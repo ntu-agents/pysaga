@@ -28,7 +28,7 @@ import numpy as np
 
 from . import bridge
 from .dataset import write_round, Pseudonyms
-from .env import _observability, _reward, _scenario
+from .env import _observability, _reward, _scenario, _shown
 
 MAP = None            # the design test's map: the fixture every client scenario plays
 
@@ -65,7 +65,7 @@ def native(policy, opponent, episodes, out, seed=1, observability="los", reward=
     for tr in d.trajectories:
         n = int(tr.length)
         trajectories.append(dict(
-            who=str(policy), slot=int(tr.slot), bot=True, type=int(tr.type),
+            who=_shown(policy), slot=int(tr.slot), bot=True, type=int(tr.type),
             observations=np.asarray(tr.obs, dtype=np.float32).reshape(n, int(d.obsSize)),
             actions=np.asarray(tr.actions, dtype=np.int64),
             masks=np.asarray(tr.masks, dtype=np.int8).reshape(n, int(d.totalActions)),
@@ -78,7 +78,8 @@ def native(policy, opponent, episodes, out, seed=1, observability="los", reward=
                 frame_skip=int(d.frameSkip), obs_size=int(d.obsSize), n_actions=int(d.totalActions),
                 layout=layout_of(fields, int(d.totalActions), int(d.agents)), fields=fields, dynamics=dynamics,
                 schema=int(jpype.JClass("saga.sim.GameState").SCHEMA),
-                native=dict(policy=policy, opponent=opponent, episodes=int(episodes), seed=int(seed)),
+                # A policy file by its name, never its folder: a dataset is shared (ReplaySources.shown)
+                native=dict(policy=_shown(policy), opponent=_shown(opponent) if opponent else opponent, episodes=int(episodes), seed=int(seed)),
                 # The built-in bots' version where one played (the rule a replay file keeps, Bots.isBuiltin)
                 **({"bots": int(bots.VERSION)} if any(bots.isBuiltin(p) for p in (policy, opponent) if p) else {}))
     counts = {str(k): int(d.counts.get(k)) for k in d.counts.keySet()}

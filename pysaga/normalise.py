@@ -36,6 +36,7 @@ class Normaliser:
         self.state_mean = None if state_mean is None else np.asarray(state_mean, dtype=np.float32)
         self.state_std = None if state_std is None else np.asarray(state_std, dtype=np.float32)
         self.clip = float(clip)
+        self.named = None           # the bytes it was loaded from, by their sha256 (load); None if fitted here
         if self.obs_mean.shape != self.obs_std.shape or np.any(self.obs_std <= 0):
             raise ValueError("a normaliser needs a positive std for every input it has a mean for")
 
@@ -76,14 +77,30 @@ class Normaliser:
 
     @classmethod
     def load(cls, path):
-        z = np.load(str(path))
-        return cls(z["obs_mean"], z["obs_std"], z["state_mean"] if "state_mean" in z else None,
+        """The normaliser a file holds, read once: it keeps the name of the bytes it was made from
+        (named), so what a record names is what was applied, whatever becomes of the file after."""
+        import hashlib
+        import io
+        with open(str(path), "rb") as f:
+            data = f.read()
+        z = np.load(io.BytesIO(data))
+        norm = cls(z["obs_mean"], z["obs_std"], z["state_mean"] if "state_mean" in z else None,
                    z["state_std"] if "state_std" in z else None, float(z["clip"]))
+        norm.named = "sha256:" + hashlib.sha256(data).hexdigest()
+        return norm
 
     def torch(self):
         """mean, std and clip as tensors, for a network that applies them itself."""
         import torch
         return torch.as_tensor(self.obs_mean), torch.as_tensor(self.obs_std), self.clip
+
+
+def named(norm):
+    """A normaliser as a record names it: by its content, the sha256 of the bytes it was loaded from
+    (Normaliser.load), never by its folder, since an export is named by what it holds (the game's
+    Export.refusePaths refuses a path), and never by the file read again, which may have gone or been
+    fitted again since. None for none. A replay needs no file of it: the scaling is outside the dynamics."""
+    return None if norm is None else norm.named
 
 
 _SAID = set()

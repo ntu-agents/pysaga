@@ -36,7 +36,7 @@ import torch as th
 
 from components.episode_buffer import EpisodeBatch
 
-from pysaga.vec import VecSagaEnv
+from pysaga.epymarl.backend import vector_env
 
 
 class VecRunner:
@@ -53,7 +53,7 @@ class VecRunner:
         env_args = dict(self.args.env_args)
         env_args["common_reward"] = self.args.common_reward
         env_args["reward_scalarisation"] = self.args.reward_scalarisation
-        self.env = VecSagaEnv(self.batch_size, **env_args)
+        self.env = vector_env(self.batch_size, env_args)
         # The algorithm's name, for a replay file's player names: the runner is the
         # one party that knows it
         if hasattr(self.env, "set_learner_name"):
@@ -104,14 +104,19 @@ class VecRunner:
                 self.logger.console_logger.info("Map: %s from t_env %d" % (source, self.t_env))
                 self._map_source = source
         obs, state, avail = self.env.reset()
-        self.batch.update(
-            {"state": th.from_numpy(state),
-             "avail_actions": th.from_numpy(avail),
-             "obs": th.from_numpy(obs)},
-            ts=0,
-        )
+        self._update({"state": state, "avail_actions": avail, "obs": obs}, ts=0)
         self.t = 0
         self.env_steps_this_run = 0
+
+    def _update(self, data, **where):
+        """Every write into the batch, each value a tensor on the batch's own device: an array the
+        environment handed (numpy, on the host) moved there, a tensor the controller made kept on it.
+        EPyMARL's update moves a list to its device and a tensor not, and torch refuses a value on
+        another device than its target where the worlds are a list of indices, so a CUDA batch filled
+        from the host failed at its first step."""
+        device = self.batch.device
+        self.batch.update({k: (v if th.is_tensor(v) else th.from_numpy(np.ascontiguousarray(v))).to(device)
+                           for k, v in data.items()}, **where)
 
     def run(self, test_mode=False):
         self.reset()
@@ -140,10 +145,7 @@ class VecRunner:
                 test_mode=test_mode,
             )
             cpu_actions = actions.to("cpu").numpy()
-            self.batch.update(
-                {"actions": actions.unsqueeze(1)},
-                bs=envs_not_terminated, ts=self.t, mark_filled=False,
-            )
+            self._update({"actions": actions.unsqueeze(1)}, bs=envs_not_terminated, ts=self.t, mark_filled=False)
 
             # One step for every world. A finished world is skipped by the
             # environment whatever it is given; the no-op it gets here is never used.
@@ -169,20 +171,13 @@ class VecRunner:
                     final_env_infos.append(info)
                     terminated[idx] = True
 
-            self.batch.update(
-                {"reward": th.from_numpy(reward_bs), "terminated": th.from_numpy(term_bs)},
-                bs=bs, ts=self.t, mark_filled=False,
-            )
+            self._update({"reward": reward_bs, "terminated": term_bs}, bs=bs, ts=self.t, mark_filled=False)
 
             self.t += 1
 
             # What the same worlds see next, this step's finishers included
-            self.batch.update(
-                {"state": th.from_numpy(np.ascontiguousarray(state[bs])),
-                 "avail_actions": th.from_numpy(np.ascontiguousarray(avail[bs])),
-                 "obs": th.from_numpy(np.ascontiguousarray(obs[bs]))},
-                bs=bs, ts=self.t, mark_filled=True,
-            )
+            self._update({"state": state[bs], "avail_actions": avail[bs], "obs": obs[bs]},
+                         bs=bs, ts=self.t, mark_filled=True)
 
         if not test_mode:
             self.t_env += self.env_steps_this_run

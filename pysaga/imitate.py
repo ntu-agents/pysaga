@@ -402,7 +402,8 @@ def dagger(env, expert, opponent, data, rounds, episodes, seed, out_dir, name, p
            eval_episodes=200, eval_seed=100000, trainer=None, delay=0, opp_delay=0, **train_kw):
     """DAgger: the clone plays, the expert labels every state it reaches, the clone retrains on all of it.
 
-    Returns each round's clone file, its training info and its on-policy agreement."""
+    Returns each round's clone file, its training info, its on-policy agreement and that agreement by
+    the expert's margin (margin_agreed, margin_disagreed, as run gives them with a shadow)."""
     history = []
     for k in range(rounds + 1):
         net, info = (trainer or train)(data, **train_kw)
@@ -410,7 +411,8 @@ def dagger(env, expert, opponent, data, rounds, episodes, seed, out_dir, name, p
                    train_kw.get("last_action", False))
         ev = run(env, "neural:" + p, opponent, eval_episodes, eval_seed, pace=pace, shadow=expert,
                  delay=delay, opp_delay=opp_delay)
-        history.append(dict(round=k, policy=p, rows=int(len(data["act"])), info=info, summary=summary(ev)))
+        history.append(dict(round=k, policy=p, rows=int(len(data["act"])), info=info, summary=summary(ev),
+                            margin_agreed=ev["margin_agreed"], margin_disagreed=ev["margin_disagreed"]))
         print("DAgger %s round %d: %d rows, held-out %.4f, on-policy agreement %.4f, win %.3f, timeout %.3f"
               % (name, k, len(data["act"]), info["heldout_acc"], history[-1]["summary"]["agreement"],
                  history[-1]["summary"]["win"], history[-1]["summary"]["timeout"]), flush=True)

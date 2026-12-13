@@ -95,6 +95,9 @@ def write_policy(path, tensors, obs, actions, hidden, gru, agents, progression, 
     """The saga-policy format: whitespace separated, read by NeuralPolicy.parse."""
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("saga-policy 1\n")
+        # The observation function's version the policy was trained on (ObsEncoder.VERSION), which NeuralPolicy holds it to
+        import jpype
+        f.write("obs_version %d\n" % int(jpype.JClass("saga.sim.rl.ObsEncoder").VERSION))
         f.write("obs %d actions %d hidden %d rnn %s\n" % (obs, actions, hidden, "gru" if gru else "mlp"))
         f.write("agents %d progression %d observability %s\n" % (agents, 1 if progression else 0, observability))
         f.write("fields %d %s\n" % (len(fields), " ".join(fields)))

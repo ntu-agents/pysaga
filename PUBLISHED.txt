@@ -1,11 +1,11 @@
 Published from the development repository by ./run-local.sh publish.
 Edit these files there; the next publish rewrites them.
 
-build: 8e4beddf-20261207213213
-version: 0.3.1822
-demo state hash: 2218577362867853710
-compatibility: dynamics=3 schema=1 actions=1 layout=32351223be38 content=b6c1c95f0742 bots=2
-date: 2026-12-07 21:38
+build: ba204b9e-20261214044040
+version: 0.3.2432
+demo state hash: -7711394776775659998
+compatibility: dynamics=9 schema=4 actions=1 layout=8edaf1354cb4 observation=4 content=7712db7920dc bots=2
+date: 2026-12-14 04:46
 
 published paths:
   .github/workflows/wheel.yml
@@ -29,20 +29,59 @@ published paths:
   pysaga/__init__.py
   pysaga/balance.py
   pysaga/bridge.py
+  pysaga/children.py
   pysaga/conformance.py
   pysaga/dataset.py
   pysaga/demo.py
   pysaga/env.py
   pysaga/epymarl/__init__.py
   pysaga/epymarl/__main__.py
+  pysaga/epymarl/backend.py
   pysaga/epymarl/check_vec_runner.py
   pysaga/epymarl/saga.yaml
   pysaga/epymarl/saga_learner.py
   pysaga/epymarl/saga_wrapper.py
   pysaga/epymarl/vec_runner.py
   pysaga/export.py
+  pysaga/fetch_client.py
+  pysaga/frames.py
   pysaga/imitate.py
+  pysaga/jaxenv/__init__.py
+  pysaga/jaxenv/bots.py
+  pysaga/jaxenv/core.py
+  pysaga/jaxenv/draws.py
+  pysaga/jaxenv/encode.py
+  pysaga/jaxenv/env.py
+  pysaga/jaxenv/gates.py
+  pysaga/jaxenv/goals.py
+  pysaga/jaxenv/hashfields.py
+  pysaga/jaxenv/items.py
+  pysaga/jaxenv/jaxmarl.py
+  pysaga/jaxenv/jmath.py
+  pysaga/jaxenv/libraries.py
+  pysaga/jaxenv/macro.py
+  pysaga/jaxenv/maps.py
+  pysaga/jaxenv/mava.py
+  pysaga/jaxenv/npcs.py
+  pysaga/jaxenv/objectives.py
+  pysaga/jaxenv/obsfields.py
+  pysaga/jaxenv/pairs.py
+  pysaga/jaxenv/places.py
+  pysaga/jaxenv/policy.py
+  pysaga/jaxenv/pool.py
+  pysaga/jaxenv/progress.py
+  pysaga/jaxenv/reader.py
+  pysaga/jaxenv/replay.py
+  pysaga/jaxenv/reward.py
+  pysaga/jaxenv/shop.py
+  pysaga/jaxenv/sight.py
+  pysaga/jaxenv/statehash.py
+  pysaga/jaxenv/step.py
+  pysaga/jaxenv/vec.py
+  pysaga/jaxenv/view.py
+  pysaga/jaxenv/walk.py
   pysaga/macro.py
+  pysaga/models.py
   pysaga/normalise.py
   pysaga/offline.py
   pysaga/replay.py

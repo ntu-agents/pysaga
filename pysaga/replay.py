@@ -30,7 +30,6 @@ import json
 import os
 import struct
 import sys
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIRN = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
@@ -46,6 +45,45 @@ def load(path):
         r = {"env": {"map_name": "Arcadia"}, "episodes": [{"world": 0, "seed": r["seed"], "actions": r["actions"]}]}
         print("note: %s names no environment; assuming the default duel on Arcadia" % path)
     return r
+
+
+def options(path, episode=0):
+    """The environment a replay file's episode plays (the first where none is given), whole, as
+    SagaEnv's options: the one door from a replay file to an environment, which every reader takes,
+    pysaga.replay's main too. The options it recorded, but what a recorded option cannot be given
+    again as it stands:
+    - the map the game's one rule finds for the episode (ReplaySources.mapOf, firstMap for a file
+      that names one map for all), never a path in the file, and the seed mode it plays it by
+      (ReplayFile.seedModeOf): a set's member is one map, never a set made again (map_set_size gone);
+    - the bots the episode played (its own, or the first format's, which kept them in the options);
+    - no normaliser: the file names it by its content's hash, and the scaling is the learner's input,
+      outside the dynamics, so a replay needs no file of it;
+    - no mask_fn_applied: a user's mask, which no file holds; the recorded actions never ask it;
+    - no reward or zero_sum where the reward was a Python one ("custom"), which no file holds;
+    - and the learner's name dropped (a name, not an option).
+    A file of a newer format is refused by the game's reader with its reason."""
+    from pysaga import bridge
+    import jpype
+    bridge.start_jvm(bridge.repo_root())
+    r = load(path)
+    with open(path, encoding="utf-8") as f:
+        parsed = jpype.JClass("saga.sim.rl.ReplayFile").parse(f.read(), os.path.basename(path))
+    recorded = dict(r.get("env", {}))
+    dropped = ("learner", "map_set_size", "normalise", "mask_fn_applied", "scripted")
+    out = {k: v for k, v in recorded.items() if k not in dropped}
+    if out.get("reward") == "custom":
+        out.pop("reward")
+        out.pop("zero_sum", None)    # never set beside a Python reward; a file of before has none
+    sources = jpype.JClass("saga.sim.rl.ReplaySources")(parsed)
+    played = parsed.episodes.get(int(episode)) if parsed.episodes.size() else None
+    found = None if played is None else sources.mapOf(played)
+    out["map_name"] = str(found if found is not None else sources.firstMap())
+    if found is not None:
+        out["map_seed"] = str(parsed.seedModeOf(played))
+    eps = r.get("episodes") or []
+    bots = (eps[int(episode)].get("scripted") if eps else None) or recorded.get("scripted") or {}
+    out["scripted"] = {int(k): v for k, v in bots.items()} or None
+    return out
 
 
 def main():
@@ -68,27 +106,34 @@ def main():
     bridge.start_jvm(root)
     with open(args.replay, encoding="utf-8") as f:
         try:
-            across = jpype.JClass("saga.sim.rl.ReplayFile").parse(f.read(), os.path.basename(args.replay)).across()
+            parsed = jpype.JClass("saga.sim.rl.ReplayFile").parse(f.read(), os.path.basename(args.replay))
+            # Where the file's map is found: the game's one rule (ReplaySources), never a path in the file
+            sources = jpype.JClass("saga.sim.rl.ReplaySources")(parsed)
+            across = parsed.across()
+            # A trained slot whose policy file is no longer the one it played is named here, by the
+            # game's rule (ReplayFile.Episode.policyRefusal), never met as a hash that differs
+            for k in range(parsed.episodes.size()):
+                refused = parsed.episodes.get(k).policyRefusal()
+                if refused is not None:
+                    sys.exit("%s: episode %d: %s" % (args.replay, k, refused))
         except jpype.JException as e:
             sys.exit(str(e.getMessage()))
     across = None if across is None else str(across)
     if across:
         print("note: %s: %s" % (args.replay, across))
-    env_args = dict(r.get("env", {}))
-    file_scripted = env_args.pop("scripted", None)       # the first format kept the bots here
-    learner = env_args.pop("learner", None) or "learner"  # what trained the learners: a name, not an option
-    env_args.pop("normalise", None)   # the learners' input scaling: outside the dynamics, a replay needs no file of it
-    env_args.pop("mask_fn_applied", None)   # a user's mask, which no file holds: the recorded actions never ask it
-    if env_args.get("reward") == "custom":
-        env_args.pop("reward")
-        env_args.pop("zero_sum", None)    # never set beside a Python reward; a file of before has none
+    # Every environment starts on the first episode's environment (options, the one door); each
+    # episode then takes its own map (set_map_source below) and bots (env_for), so a set's members
+    # and a map per episode come from the episodes
+    env_args = options(args.replay)
+    file_scripted = r.get("env", {}).get("scripted")    # the first format kept the bots here
+    learner = r.get("env", {}).get("learner") or "learner"  # what trained the learners: a name, not an option
     envs = {}
 
     def env_for(scripted):
         """One environment per distinct set of bots: a batch may hold several."""
         key = json.dumps(scripted, sort_keys=True)
         if key not in envs:
-            envs[key] = SagaEnv(scripted={int(k): v for k, v in scripted.items()} or None, **env_args)
+            envs[key] = SagaEnv(**dict(env_args, scripted={int(k): v for k, v in scripted.items()} or None))
         return envs[key]
 
     # A map's picture is drawn from the map the episode played on: no picture is stored with a map, and a file of version 2 names each
@@ -99,20 +144,7 @@ def main():
     start_jvm(root)
     render = jpype.JClass("saga.map.render.RenderTool")
     game_dir = jpype.JClass("java.io.File")(os.path.join(root, "game"))
-    map_texts = r.get("maps", {})
-    map_seed = env_args.get("map_seed", "fixed")
-    tmp = tempfile.mkdtemp(prefix="saga-replay-")
     pictures = {}
-
-    def source_of(entry):
-        """What the episode's map is made from here: its text where the file carries it."""
-        if entry["seed"] < 0 and entry["sim_hash"] in map_texts:
-            path = os.path.join(tmp, entry["sim_hash"][:16] + ".json")
-            if not os.path.exists(path):
-                with open(path, "w", encoding="utf-8", newline="\n") as f:
-                    f.write(map_texts[entry["sim_hash"]])
-            return path, "fixed"
-        return entry["source"], (map_seed if entry["seed"] >= 0 else "fixed")
 
     def uri(png):
         return "data:image/png;base64," + base64.b64encode(png).decode()
@@ -131,7 +163,7 @@ def main():
     episodes = []
     mismatch = 0
     learners = []
-    for e in r["episodes"]:
+    for k, e in enumerate(r["episodes"]):
         scripted = e.get("scripted", file_scripted) or {}
         scripted = {int(k): v for k, v in scripted.items()}
         env = env_for(scripted)
@@ -150,9 +182,12 @@ def main():
 
         entry = e.get("map")
         if entry is not None:
-            source, mode = source_of(entry)
-            env.set_map_source(source, mode)
-        env.reset(seed=int(e["seed"]))
+            # Where the episode's map is made from, by the game's rule (ReplaySources.mapOf): its text
+            # where the file carries it, a generated map's source and seed mode otherwise
+            je = parsed.episodes.get(k)
+            env.set_map_source(str(sources.mapOf(je)), str(parsed.seedModeOf(je)))
+        # From the placement the episode began from, where the file records one (a bank's entry)
+        env.reset(seed=int(e["seed"]), options={"placement": e.get("placement")})
         map_ok = entry is None or str(jenv.mapSimHash()) == entry["sim_hash"]
         map_key = picture(jenv)
         def name(s):

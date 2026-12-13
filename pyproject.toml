@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pysaga"
-version = "0.3.1822"
+version = "0.3.2432"
 description = "Saga Online as a multi-agent reinforcement learning environment"
 requires-python = ">=3.9"
 # The Python code: Apache 2.0. The bundled simulation and data (pysaga/_data): LICENSE-SIMULATION.md
@@ -17,7 +17,7 @@ license-files = ["LICENSE", "NOTICE", "LICENSE-SIMULATION.md"]
 dependencies = ["jpype1>=1.5", "numpy"]
 
 [tool.setuptools]
-packages = ["pysaga", "pysaga.epymarl"]
+packages = ["pysaga", "pysaga.epymarl", "pysaga.jaxenv"]
 include-package-data = false
 
 [tool.setuptools.package-data]

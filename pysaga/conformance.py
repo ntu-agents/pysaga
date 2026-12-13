@@ -3,7 +3,7 @@
 
 Verifies shapes and signatures against src/envs/multiagentenv.py, and -- the part
 that matters and that gymma cannot express -- the availability mask: every agent
-always has an action, and a dead agent may only no-op. That the mask and the world
+always has an action, and a dead agent may neither move nor use an ability. That the mask and the world
 agree on each action is the Java side's (ObsEncoder asks the world's own rules).
 """
 
@@ -11,6 +11,7 @@ import sys
 
 import numpy as np
 
+from pysaga import replay as replays   # the module; replay() below is this file's test of it
 from pysaga.env import SagaEnv
 
 
@@ -60,7 +61,7 @@ def main():
     check("a source set mid-episode leaves map_info the episode's", plain.map_info()["source"] == DEFAULT_MAP,
           plain.map_info()["source"])
     plain.reset(seed=1)
-    check("until the reset that plays it", plain.map_info()["source"] == GREENHAVEN, plain.map_info()["source"])
+    check("until the reset that plays it, by its name", plain.map_info()["source"] == "Greenhaven.json", plain.map_info()["source"])
 
     env = SagaEnv(map_name=GREENHAVEN)
     info = env.get_env_info()
@@ -119,7 +120,10 @@ def main():
     st = env._env.world().state()
     st.alive[0] = 0
     mask = env.get_avail_agent_actions(0)
-    check("a dead agent may only no-op", sum(mask) == 1 and mask[0] == 1)
+    names = env.describe_actions(0)
+    moves_or_uses = [a for a, n in enumerate(names) if n.startswith(("move:", "stop", "use"))]
+    check("a dead agent may no-op, and neither move nor use an ability",
+          mask[0] == 1 and not any(mask[a] for a in moves_or_uses))
 
     print("\ndeterminism through the bridge:")
     def trace(seed):
@@ -267,6 +271,47 @@ def vectorised():
     except TypeError:
         refused = True
     check("a Python reward is refused", refused)
+
+    # Auto-reset: the step that ends a world's episode begins the next inside it, and what the world
+    # reports speaks of the episode the step's flags speak of (VecEnv.figures): the ended one's info,
+    # the running one's seed, and a replay of the episode under way since that reset
+    import json
+    import os
+    import tempfile
+    auto = VecSagaEnv(2, map_name=GREENHAVEN, auto_reset=True, time_limit=5, seed=60)
+    obs, state, avail = auto.reset()
+    ended_info, ended_at = None, None
+    for t in range(200):
+        acts = np.array([[rng.choice(np.flatnonzero(avail[i, a])) for a in range(auto.n_agents)] for i in range(2)])
+        obs, state, avail, rewards, term, trunc = auto.step(acts)
+        if (term | trunc)[0]:
+            ended_info, ended_at = auto.episode_info(0), t
+            break
+    check("auto-reset: the step that ends an episode reports that episode's info, not the new one's",
+          ended_info is not None and ended_info["decisions"] == ended_at + 1, "%s at step %s" % (ended_info, ended_at))
+    check("  and the episode under way has the seed moved on by n_envs", auto.episode_seed(0) == 62, str(auto.episode_seed(0)))
+    for _ in range(5):
+        acts = np.array([[rng.choice(np.flatnonzero(avail[i, a])) for a in range(auto.n_agents)] for i in range(2)])
+        obs, state, avail, rewards, term, trunc = auto.step(acts)
+    path = os.path.join(tempfile.mkdtemp(prefix="saga-auto-"), "auto.json")
+    auto.save_replay(path)
+    with open(path, encoding="utf-8") as f:
+        ep = json.load(f)
+    again = SagaEnv(**replays.options(path))
+    ep = ep["episodes"][0]
+    again.reset(seed=ep["seed"])
+    for acts in ep["actions"]:
+        again.step(acts)
+    check("  and a replay saved after it holds that episode alone and replays to its hash",
+          ep["seed"] == 62 and len(ep["actions"]) == 5 and again.state_hash() == ep["hash"],
+          "seed %s, %d rows, %d against %d" % (ep["seed"], len(ep["actions"]), again.state_hash(), ep["hash"]))
+    # A reset without a seed after worlds began episodes inside a step starts past every one of them
+    # (pysaga.vec.reset_base): counted by resets alone, it would seed world 0 with 62 again
+    begun = set(range(60, 60 + 2)) | {auto.episode_seed(i) for i in range(2)}
+    auto.reset()
+    fresh = {auto.episode_seed(i) for i in range(2)}
+    check("  and a reset after it seeds no episode already begun", not (fresh & begun) and len(fresh) == 2,
+          "%s after %s" % (sorted(fresh), sorted(begun)))
 
 
 
@@ -488,7 +533,7 @@ def round_end():
         except ValueError:
             refused.append(True)
     check("a bad end is refused by name", len(refused) == 7, "%d of 7" % len(refused))
-    env = SagaEnv(map_name=GREENHAVEN, kit="basic", scripted="0:melee", time_limit=20, score_limit=2, lives=3)
+    env = SagaEnv(map_name=GREENHAVEN, kit="basic", scripted="0:melee", time_limit=20, score_limit=2, lives=3, pool=12)
     env.reset(seed=8)
     rng = np.random.default_rng(5)
     for _ in range(200):
@@ -499,18 +544,19 @@ def round_end():
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-round.json")
     env.save_replay(path)
     r = json.load(open(path, encoding="utf-8"))
-    options = {k: v for k, v in r["env"].items() if k != "learner"}
-    again = SagaEnv(scripted={int(k): v for k, v in r["episodes"][0]["scripted"].items()}, **options)
+    options = replays.options(path, 0)
+    again = SagaEnv(**options)
     again.reset(seed=r["episodes"][0]["seed"])
     for acts in r["episodes"][0]["actions"]:
         again.step(acts)
-    check("a replay records its end and replays to its hash", r["env"].get("time_limit") == 20
-          and r["env"].get("score_limit") == 2 and r["env"].get("lives") == 3
-          and again.state_hash() == r["episodes"][0]["hash"], str({k: r["env"].get(k) for k in ("time_limit", "score_limit", "cutoff", "lives")}))
-    sc = jpype.JClass("saga.sim.rl.ReplayPlayer").scenarioOf(
-        jpype.JClass("saga.sim.rl.ReplayFile").read(jpype.JClass("java.io.File")(path)))
+    check("a replay records its end and its pool and replays to its hash", r["env"].get("time_limit") == 20
+          and r["env"].get("score_limit") == 2 and r["env"].get("lives") == 3 and r["env"].get("pool") == 12
+          and again.state_hash() == r["episodes"][0]["hash"],
+          str({k: r["env"].get(k) for k in ("time_limit", "score_limit", "cutoff", "lives", "pool")}))
+    sc = jpype.JClass("saga.sim.rl.ReplayPlayer").scenarioOf(jpype.JClass("saga.sim.rl.ReplaySources")(
+        jpype.JClass("saga.sim.rl.ReplayFile").read(jpype.JClass("java.io.File")(path))))
     check("and the game's own replay player reads it", int(sc.roundTicks) == 400 and int(sc.scoreLimit) == 2
-          and int(sc.lives) == 3 and int(sc.cutoffTicks) == 0, "%d %d %d" % (int(sc.roundTicks), int(sc.scoreLimit), int(sc.lives)))
+          and int(sc.lives) == 3 and int(sc.cutoffTicks) == 0 and int(sc.poolCapacity) == 12, "%d %d %d" % (int(sc.roundTicks), int(sc.scoreLimit), int(sc.lives)))
 
 
 def rate():
@@ -540,16 +586,16 @@ def rate():
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-rate.json")
     env.save_replay(path)
     r = json.load(open(path, encoding="utf-8"))
-    options = {k: v for k, v in r["env"].items() if k != "learner"}
-    again = SagaEnv(scripted={int(k): v for k, v in r["episodes"][0]["scripted"].items()}, **options)
+    options = replays.options(path, 0)
+    again = SagaEnv(**options)
     again.reset(seed=r["episodes"][0]["seed"])
     for acts in r["episodes"][0]["actions"]:
         again.step(acts)
     check("a replay file says its rate, and replays at it to its hash", r["env"].get("frame_skip") == 2
           and again.state_hash() == r["episodes"][0]["hash"], str(r["env"].get("frame_skip")))
     import jpype
-    sc = jpype.JClass("saga.sim.rl.ReplayPlayer").scenarioOf(
-        jpype.JClass("saga.sim.rl.ReplayFile").read(jpype.JClass("java.io.File")(path)))
+    sc = jpype.JClass("saga.sim.rl.ReplayPlayer").scenarioOf(jpype.JClass("saga.sim.rl.ReplaySources")(
+        jpype.JClass("saga.sim.rl.ReplayFile").read(jpype.JClass("java.io.File")(path))))
     check("and the game's own replay player reads the rate from it", int(sc.frameSkip) == 2
           and int(sc.episodeTicks) == int(four._env.scenario().episodeTicks), "%d %d" % (int(sc.frameSkip), int(sc.episodeTicks)))
 
@@ -578,8 +624,8 @@ def replay():
     check("the file names its environment, its bots, its learner, and ends on a hash",
           r.get("format") == "saga-replay" and r["env"]["kit"] == "basic" and r["episodes"][0]["scripted"] == {"0": "melee"}
           and r["env"]["learner"] == "ippo" and "hash" in r["episodes"][0], str(r.get("env")))
-    options = {k: v for k, v in r["env"].items() if k != "learner"}   # a name, not an option
-    again = SagaEnv(scripted={int(k): v for k, v in r["episodes"][0]["scripted"].items()}, **options)
+    options = replays.options(path, 0)
+    again = SagaEnv(**options)
     again.reset(seed=r["episodes"][0]["seed"])
     for acts in r["episodes"][0]["actions"]:
         again.step(acts)
@@ -639,13 +685,41 @@ def replay():
     check("the vectorised environment writes every world's episode, each with its own bot", len(r["episodes"]) == 3
           and [x["world"] for x in r["episodes"]] == [0, 1, 2] and [x["scripted"]["1"] for x in r["episodes"]] == ["melee", "kite", "melee"],
           str([(x.get("world"), x.get("scripted")) for x in r["episodes"]]))
-    options = {k: v for k, v in r["env"].items() if k != "learner"}
-    again = SagaEnv(scripted={int(k): v for k, v in r["episodes"][1]["scripted"].items()}, **options)
+    options = replays.options(path, 1)
+    again = SagaEnv(**options)
     again.reset(seed=r["episodes"][1]["seed"])
     for acts in r["episodes"][1]["actions"]:
         again.step(acts)
     check("and a world of it replays to its hash in a single environment", again.state_hash() == r["episodes"][1]["hash"],
           "%d against %d" % (again.state_hash(), r["episodes"][1]["hash"]))
+
+    # A reward of weights: the file records it as text that both readers rebuild (before, it
+    # recorded "weighted{...}", which neither could read back)
+    from pysaga import bridge
+    given = SagaEnv(map_name=GREENHAVEN, kit="basic", reward={"damage_dealt": 0.01, "kill": 5.0})
+    text = SagaEnv(map_name=GREENHAVEN, kit="basic", reward="damage_dealt:0.01,kill:5.0")
+    check("weights as text are the dict's reward, named by that text",
+          given.reward_name == text.reward_name == "damage_dealt:0.01,kill:5.0",
+          "%s, %s" % (given.reward_name, text.reward_name))
+    given.reset(seed=9)
+    text.reset(seed=9)
+    rng = np.random.default_rng(9)
+    same = True
+    for _ in range(40):
+        acts = [int(rng.choice(np.flatnonzero(given.get_avail_agent_actions(i)))) for i in range(given.n_agents)]
+        same &= bool(np.array_equal(np.asarray(given.step(acts)[1]), np.asarray(text.step(acts)[1])))
+    check("  and pays the same rewards", same)
+    given.save_replay(path + ".weights")
+    run = subprocess.run([sys.executable, "-m", "pysaga.replay", path + ".weights", "-o", path + ".html"],
+                         env=_child_env(), capture_output=True, text=True, encoding="utf-8")
+    check("  and its replay file is read back by pysaga's replay, to its hash", run.returncode == 0,
+          (run.stdout + run.stderr).strip()[-300:])
+    with open(path + ".weights", encoding="utf-8") as f:
+        played = jpype.JClass("saga.sim.rl.ReplayPlayer")(str(bridge.repo_root()),
+                                                          jpype.JClass("saga.sim.rl.ReplayFile").parse(f.read(), "weights"), 0)
+    played.start(0)
+    check("  and by the game's replay player, whose reward is the file's",
+          str(played.env().reward()) == "damage_dealt:0.01,kill:5.0", str(played.env().reward()))
 
 
 def maps():
@@ -674,15 +748,50 @@ def maps():
     check("the file says each episode's map, and carries no generated one", r["version"] >= 2 and r["maps"] == {}
           and [e["map"]["sim_hash"] for e in r["episodes"]] == [m["sim_hash"] for m in infos]
           and r["env"]["map_seed"] == "episode", str(r["env"].get("map_seed")))
-    options = {k: v for k, v in r["env"].items() if k != "learner"}
+    options = replays.options(path, 2)
     e2 = r["episodes"][2]
-    one = SagaEnv(scripted={int(k): v for k, v in e2["scripted"].items()}, **options)
+    one = SagaEnv(**options)
     one.reset(seed=e2["seed"])
     for acts in e2["actions"]:
         one.step(acts)
     check("a world of it replays in a single environment, on its own map, to its hash",
           one.map_info()["sim_hash"] == e2["map"]["sim_hash"] and one.state_hash() == e2["hash"],
           "%d against %d" % (one.state_hash(), e2["hash"]))
+    # A set of two maps, normalised by a file fitted again before the replay is saved: the
+    # file names the normaliser by the bytes the environment loaded (pysaga.normalise.named, never
+    # the file read again), and a world on the set's other map replays alone from the options of its
+    # episode, one map and no normaliser (replays.options, the one door, whole)
+    import hashlib
+    from pysaga.normalise import Normaliser
+    sample = dict(map_name=["gen:arena:size=20x20:shops=0:monsters=0@131", GREENHAVEN], kit="basic")
+    obs, state, _ = VecSagaEnv(2, seed=1, **sample).reset()
+    norm = os.path.join(tempfile.gettempdir(), "saga-conformance-set-norm.npz")
+    Normaliser.fit(obs.reshape(-1, obs.shape[-1]), state).save(norm)
+    with open(norm, "rb") as f:
+        loaded = "sha256:" + hashlib.sha256(f.read()).hexdigest()
+    sv = VecSagaEnv(4, seed=3, normalise=norm, **sample)
+    _, _, avail = sv.reset()
+    Normaliser.fit(obs.reshape(-1, obs.shape[-1]) + 1, state).save(norm)       # fitted again: other bytes
+    for _ in range(8):
+        _, _, avail, _, _, _ = sv.step(np.array([[int(rng.choice(np.flatnonzero(a))) for a in w] for w in avail], dtype=np.int32))
+    held = os.path.join(tempfile.gettempdir(), "saga-conformance-set.json")
+    sv.save_replay(held)
+    r = json.load(open(held, encoding="utf-8"))
+    check("a replay names the normaliser by the bytes the environment loaded, not the file as it is now",
+          r["env"].get("normalise") == loaded, "%s against %s" % (r["env"].get("normalise"), loaded))
+    eps = r["episodes"]
+    k = next((k for k, e in enumerate(eps) if e["map"]["sim_hash"] != eps[0]["map"]["sim_hash"]), None)
+    ok, said = False, "no world on the set's other map"
+    if k is not None:
+        options = replays.options(held, k)
+        one = SagaEnv(**options)
+        one.reset(seed=eps[k]["seed"])
+        for acts in eps[k]["actions"]:
+            one.step(acts)
+        ok = one.map_info()["sim_hash"] == eps[k]["map"]["sim_hash"] and one.state_hash() == eps[k]["hash"] \
+            and "normalise" not in options
+        said = "episode %d: %d against %d" % (k, one.state_hash(), eps[k]["hash"])
+    check("a world on a set's other map replays alone from its episode's options, on that map, to its hash", ok, said)
     page = os.path.join(tempfile.gettempdir(), "saga-conformance-maps.html")
     run = subprocess.run([sys.executable, "-m", "pysaga.replay", path, "-o", page], env=_child_env(),
                          capture_output=True, text=True, encoding="utf-8")
@@ -732,7 +841,8 @@ def maps():
     cur.advance(10 ** 6)
     cur.reset()
     c = cur.map_info(0)["source"]
-    check("each entry from its step on", (a, b, c) == ("gen:arena:size=50x40", GREENHAVEN, "gen:field:size=60x50"), "%s, %s, %s" % (a, b, c))
+    check("each entry from its step on, a file by its name", (a, b, c) == ("gen:arena:size=50x40", "Greenhaven.json", "gen:field:size=60x50"),
+          "%s, %s, %s" % (a, b, c))
     for bad, words in (("x:gen:arena", "steps"), ("0:gen:arena:houses=3", "has no setting")):
         try:
             VecSagaEnv(1, map_schedule=bad)
@@ -774,12 +884,24 @@ def terrain():
     check("named, and the agent's own block walkable", d.get("self:terrain:walk:0,0") == 1.0 and "self:terrain:sight:2,2" in d,
           str(d.get("self:terrain:walk:0,0")))
     check("the environment says which it is, as it was asked", named.observability == "los+terrain:2", named.observability)
+    # describe_obs is raw whatever normalise is (the reference's word): the same fields and values
+    # with a normaliser as without, while the observation the learner is handed is normalised
+    import os, tempfile
+    from pysaga.normalise import Normaliser
+    norm = os.path.join(tempfile.gettempdir(), "saga-conformance-describe.npz")
+    obs = np.stack([named.get_obs_agent(a) for a in range(named.n_agents)])
+    Normaliser.fit(obs + np.arange(2, dtype=np.float32)[:, None], None).save(norm)
+    scaled = SagaEnv(map_name=GREENHAVEN, observability="los+terrain:2", normalise=norm)
+    scaled.reset(seed=3)
+    check("describe_obs is raw, the same with a normaliser as without, and the learner's observation is not",
+          scaled.describe_obs(0) == d and not np.array_equal(scaled.get_obs_agent(0), named.get_obs_agent(0)),
+          "%d fields" % len(d))
     import json, os, tempfile
     named.step([0, 0])
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-terrain.json")
     named.save_replay(path)
     r = json.load(open(path, encoding="utf-8"))
-    options = {k: v for k, v in r["env"].items() if k != "learner"}
+    options = replays.options(path)
     again = SagaEnv(**options)
     again.reset(seed=r["episodes"][0]["seed"])
     for acts in r["episodes"][0]["actions"]:
@@ -821,8 +943,8 @@ def monsters():
     vec.save_replay(path)
     r = json.load(open(path, encoding="utf-8"))
     check("the replay file records the monsters", r["env"].get("monsters") == 2, str(r["env"].get("monsters")))
-    options = {k: v for k, v in r["env"].items() if k != "learner"}
-    again = SagaEnv(scripted={int(k): v for k, v in r["episodes"][1]["scripted"].items()}, **options)
+    options = replays.options(path, 1)
+    again = SagaEnv(**options)
     again.reset(seed=r["episodes"][1]["seed"])
     for acts in r["episodes"][1]["actions"]:
         again.step(acts)
@@ -912,7 +1034,7 @@ def zero_sum():
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-zerosum.json")
     zs.save_replay(path)
     r = json.load(open(path, encoding="utf-8"))
-    options = {k: v for k, v in r["env"].items() if k != "learner"}
+    options = replays.options(path)
     again = SagaEnv(**options)
     again.reset(seed=r["episodes"][0]["seed"])
     for acts in r["episodes"][0]["actions"]:
@@ -971,8 +1093,8 @@ def loadout():
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-loadout.json")
     env.save_replay(path)
     r = json.load(open(path, encoding="utf-8"))
-    options = {k: v for k, v in r["env"].items() if k != "learner"}
-    again = SagaEnv(scripted={int(k): v for k, v in r["episodes"][0]["scripted"].items()}, **options)
+    options = replays.options(path, 0)
+    again = SagaEnv(**options)
     again.reset(seed=r["episodes"][0]["seed"])
     for acts in r["episodes"][0]["actions"]:
         again.step(acts)
@@ -980,8 +1102,8 @@ def loadout():
           and again.state_hash() == r["episodes"][0]["hash"], str(r["env"].get("loadout")))
     check("its format is the game's own", r["version"] == replay_version() == int(jpype.JClass("saga.sim.rl.ReplayFile").VERSION),
           str(r["version"]))
-    sc = jpype.JClass("saga.sim.rl.ReplayPlayer").scenarioOf(
-        jpype.JClass("saga.sim.rl.ReplayFile").read(jpype.JClass("java.io.File")(path)))
+    sc = jpype.JClass("saga.sim.rl.ReplayPlayer").scenarioOf(jpype.JClass("saga.sim.rl.ReplaySources")(
+        jpype.JClass("saga.sim.rl.ReplayFile").read(jpype.JClass("java.io.File")(path))))
     check("and the game's own replay player deals it", int(sc.weapons[1]) == 106 and list(sc.hotbars[1])[:2] == [0, 92]
           and int(sc.weapons[0]) == -1, str(list(sc.weapons)))
     vec = VecSagaEnv(2, map_name=GREENHAVEN, kit="basic", scripted="0:melee", time_limit=20, loadout=spec, seed=2)
@@ -1083,7 +1205,7 @@ def macro():
     path = os.path.join(tempfile.gettempdir(), "saga-conformance-macro.json")
     rec.save_replay(path)
     r = json.load(open(path, encoding="utf-8"))
-    options = {k: v for k, v in r["env"].items() if k != "learner"}
+    options = replays.options(path)
     again = SagaEnv(**options)
     again.reset(seed=r["episodes"][0]["seed"])
     for acts in r["episodes"][0]["actions"]:
@@ -1107,7 +1229,7 @@ def macro():
             break
     fn.save_replay(path + ".fn")
     r = json.load(open(path + ".fn", encoding="utf-8"))
-    options = {k: v for k, v in r["env"].items() if k not in ("learner", "mask_fn_applied")}
+    options = replays.options(path + ".fn")
     again = SagaEnv(**options)
     again.reset(seed=r["episodes"][0]["seed"])
     for acts in r["episodes"][0]["actions"]:
@@ -1271,6 +1393,13 @@ def epymarl_config():
     # A function cannot be written in a config; the two EPyMARL hands every environment itself
     missing = sorted(params - keys - {"mask_fn", "common_reward", "reward_scalarisation"})
     check("saga.yaml declares every option the environment takes", not missing, "missing: %s" % missing)
+    # EPyMARL hands every key of the yaml to the environment its runner makes: the parallel
+    # runner's SagaEnv (through the wrapper) and the vec runner's VecSagaEnv alike
+    from pysaga.vec import VecSagaEnv
+    for cls in (SagaEnv, VecSagaEnv):
+        taken = set(inspect.signature(cls.__init__).parameters)
+        refused = sorted(keys - taken)
+        check("every option saga.yaml declares is taken by %s" % cls.__name__, not refused, "refused: %s" % refused)
     w = SagaWrapper(map_name=GREENHAVEN, action_space="macro", masks="ready_only;engage_radius(600)",
                     macro_interrupts="damaged;low_health(0.3)", macro_check=0, common_reward=False, reward_scalarisation="sum")
     w.reset(seed=2)

@@ -27,8 +27,8 @@ makes EPyMARL drive it; any other loop can drive it directly.
 import numpy as np
 
 from . import bridge
-from .env import (DEFAULT_MAP, MODES, _replay_file, _loadout, _record_space, _action_space, _episode_info, _map_entry, _map_texts, _observability, _reward,
-                  _round_record, _scenario, _scripted_specs, _stats, _zero_sum)
+from .env import (DEFAULT_MAP, MODES, _map_set, _first_map, _replay_file, _replay_head, _replay_env, _episode_start, _export_maps, _loadout, _record_space, _action_space, _episode_info, _map_entry, _map_info, _map_texts, _recorded_map, _observability, _reward,
+                  _round_record, _scenario, scripted_specs, _stats, _zero_sum)
 
 
 class VecSagaEnv(object):
@@ -37,9 +37,9 @@ class VecSagaEnv(object):
                  common_reward=False, reward_scalarisation="sum",
                  observability="full", progression=False, reward="dense",
                  mode="duel", team_size=2, parallel=True, auto_reset=False,
-                 scripted=None, kit="dealt", loadout=None, map_seed="fixed", map_schedule=None, monsters=0, frame_skip=4, normalise=None,
-                 time_limit=300, score_limit=None, cutoff=None, lives=5, zero_sum="none",
-                 action_space="primitive", masks=None, mask_fn=None, macro_interrupts=None, macro_check=0, **kwargs):
+                 scripted=None, kit="dealt", loadout=None, map_seed="fixed", map_set_size=None, map_schedule=None, monsters=0, frame_skip=4, normalise=None,
+                 time_limit=300, score_limit=None, cutoff=None, lives=5, pool=None, zero_sum="none",
+                 action_space="primitive", masks=None, mask_fn=None, macro_interrupts=None, macro_check=0, awaits=None, starts=None, **kwargs):
         """The options of SagaEnv, read by the same code, plus:
 
         n_envs      how many worlds
@@ -49,7 +49,13 @@ class VecSagaEnv(object):
                     that is a list spreads over the worlds, {1: ["melee", "kite"]}
                     giving world i the bot at i % 2 -- mixed opponents, one learner
                     ("1:melee|kite" on a command line)
-        map_seed    "fixed" or "episode", as SagaEnv takes it
+        map_seed    "fixed", "episode" or "set", as SagaEnv takes it, with map_set_size
+                    and a list as map_name; every world shares the set's maps
+        starts      None: each reset draws its start from its seed, as SagaEnv does; "bank":
+                    from the scenario's bank of starts, entry seed mod its size, the start
+                    the JAX environment takes for the same seed (internal, for comparing the two)
+        awaits      None or [] alone: every learner of a world acts at every step, so no
+                    learner awaits a decision (SagaEnv's awaits, for models, which step one world)
         map_schedule  a curriculum over maps: the map from a number of environment
                     steps on, "0:gen:arena|2000000:gen:forest:trees=150" or a list of
                     (steps, source) pairs. advance(t_env) moves to the entry due;
@@ -63,13 +69,16 @@ class VecSagaEnv(object):
         report per world and learner as arrays.
         """
         if kwargs:
+            # The names accepted are read from this signature, so the list cannot fall behind it
+            import inspect
+            accepted = [k for k in inspect.signature(VecSagaEnv.__init__).parameters if k not in ("self", "kwargs")]
             raise TypeError(
                 "unknown argument(s) %s -- accepted: %s"
-                % (", ".join(sorted(repr(k) for k in kwargs)),
-                   "n_envs, map_name, seed, root, common_reward, "
-                   "reward_scalarisation, observability, progression, reward, "
-                   "mode, team_size, parallel, auto_reset, scripted, kit, loadout, map_seed, map_schedule, monsters, frame_skip, normalise, "
-                   "time_limit, score_limit, cutoff, lives, zero_sum, action_space, masks, macro_interrupts, macro_check"))
+                % (", ".join(sorted(repr(k) for k in kwargs)), ", ".join(accepted)))
+        if awaits not in (None, []):
+            raise ValueError(
+                "awaits=%r: every learner of a vectorised environment acts at every step; a learner "
+                "that may give no decision is SagaEnv's (awaits), one world at a time" % (awaits,))
         if mask_fn is not None:
             raise TypeError(
                 "a Python mask_fn runs per world per learner per step; the vectorised "
@@ -101,9 +110,11 @@ class VecSagaEnv(object):
         self.normalise = None if normalise is None else str(normalise)
         self._norm = None if normalise is None else for_environment(normalise)
         self.loadout = _loadout(loadout)
-        scenario = _scenario(Scenario, mode, map_name, team_size, progression, kit, monsters, frame_skip,
-                             time_limit, score_limit, cutoff, lives, self.loadout)
+        map_set = _map_set(map_name, map_seed, map_set_size)
+        scenario = _scenario(Scenario, mode, _first_map(map_name, map_set), team_size, progression, kit, monsters,
+                             frame_skip, time_limit, score_limit, cutoff, lives, self.loadout, pool)
         self.round = _round_record(scenario)
+        self.pool = int(scenario.poolCapacity)
         self.frame_skip = int(scenario.frameSkip)
         obs_spec = _observability(Observability, observability)
         # The spec as given where it is a string, which Observability.parse reads back -- a
@@ -118,7 +129,7 @@ class VecSagaEnv(object):
 
         self.n_envs = int(n_envs)
         n_slots = int(scenario.agents)
-        rows = _scripted_specs(scripted, n_slots, self.n_envs)
+        rows = scripted_specs(scripted, n_slots, self.n_envs)
         self.scripted = rows
         table = jpype.JArray(jpype.JString, 2)(
             [[row.get(s) for s in range(n_slots)] for row in rows])
@@ -126,9 +137,13 @@ class VecSagaEnv(object):
         self._vec = JVecEnv(bridge.repo_root(root), scenario, obs_spec, self.n_envs, table, _action_space(self, None))
         self._vec.setReward(_reward(RewardFunction, reward))
         self._vec.setParallel(bool(parallel))
-        self._vec.setAutoReset(bool(auto_reset))
+        self.auto_reset = bool(auto_reset)
+        self._vec.setAutoReset(self.auto_reset)
         self.map_seed = str(map_seed)
+        self.map_set_size = None if map_set_size is None else int(map_set_size)
         self.map_schedule = _schedule(map_schedule)
+        if map_set is not None and self.map_schedule:
+            raise ValueError("a set of maps is the episodes' maps for the whole run: give no map_schedule")
         from saga.sim.rl import MapSource
         for _, source in self.map_schedule:                  # every entry refused now, by name, not when it falls due
             MapSource.parse(source, self.map_seed)
@@ -136,8 +151,12 @@ class VecSagaEnv(object):
         first = [source for t, source in self.map_schedule if t <= 0]
         if first:
             self.map_name = first[-1]
-        if self.map_name != map_name or self.map_seed != "fixed":
+        self._map_set = map_set                               # the set an export lists its maps of (_export_maps)
+        if map_set is not None:
+            self._vec.setMapSource(map_set)                   # one source, so the worlds share its maps
+        elif self.map_name != map_name or self.map_seed != "fixed":
             self._vec.setMapSource(self.map_name, self.map_seed)
+        self.starts = _starts(self, starts)
         self.reward_name = str(self._vec.env(0).reward())
         self.zero_sum = _zero_sum(self._vec, zero_sum, False, common_reward)
 
@@ -151,8 +170,7 @@ class VecSagaEnv(object):
         self._jlong = jpype.JArray(jpype.JLong)
 
         self._seed = 0 if seed is None else int(seed)
-        self._episode = 0
-        self._episode_seeds = np.zeros(self.n_envs, dtype=np.int64)
+        self._begun = False                 # no episode begun yet: the first reset starts at _seed
         # One row of actions per step for every world, and where each world's
         # episode began in it: a list per world cost 64 appends a step
         self._replay = None
@@ -170,17 +188,16 @@ class VecSagaEnv(object):
         Episode e of world i is seeded seed + e * n_envs + i, so no two episodes
         of a run share a seed, and an explicit seed reproduces the whole batch --
         the Gymnasium contract, and what any replay or bisect depends on. Only an
-        unseeded reset advances, so successive batches differ.
+        unseeded reset advances, past every episode a world has begun, those begun
+        inside a step by auto_reset or reset_env included (reset_base), so successive
+        batches differ.
         """
-        if seed is not None:
-            self._seed = int(seed)
-            self._episode = 0
-        base = self._seed + self._episode * self.n_envs
-        self._episode += 1
+        playing = [int(self._vec.seed(i)) for i in range(self.n_envs)] if self._begun else None
+        base = reset_base(seed, self._seed, playing, self.n_envs)
+        self._begun = True
 
         seeds = base + np.arange(self.n_envs, dtype=np.int64)
         self._vec.reset(self._jlong(seeds.tolist()))
-        self._episode_seeds = seeds
         self._maps = [_map_entry(self._vec.env(i)) for i in range(self.n_envs)]
         self._replay = []
         self._replay_start[:] = 0
@@ -204,24 +221,29 @@ class VecSagaEnv(object):
         self._vec.step(self._jint(acts))
 
         obs, state, avail = self._read()
-        rewards = np.asarray(self._vec.rewards(), dtype=np.float32).reshape(
-            self.n_envs, self.n_agents).copy()
-        if self.common_reward:
-            rewards = (rewards.mean(axis=1) if self.reward_scalarisation == "mean"
-                       else rewards.sum(axis=1))
+        rewards = scalarised(self, np.asarray(self._vec.rewards(), dtype=np.float32).reshape(
+            self.n_envs, self.n_agents).copy())
         terminated = np.asarray(self._vec.terminated()).astype(bool)
         truncated = np.asarray(self._vec.truncated()).astype(bool)
         if self._replay is not None:
             ended = (terminated | truncated) & (self._replay_end < 0)
             self._replay_end[ended] = len(self._replay)
+        if self.auto_reset:
+            # A world whose episode ended began the next inside this step: its rows and its map
+            # are the new episode's from the next row on, as reset_env makes them
+            for i in np.flatnonzero(terminated | truncated):
+                self._restarted(int(i))
         return obs, state, avail, rewards, terminated, truncated
 
     def reset_env(self, i, seed=None):
         """A fresh episode in world i alone, for a loop of one's own."""
         s = int(self._vec.seed(i)) + self.n_envs if seed is None else int(seed)
         self._vec.resetEnv(int(i), s)
-        self._episode_seeds[i] = s
-        self._maps[i] = _map_entry(self._vec.env(int(i)))
+        self._restarted(int(i))
+
+    def _restarted(self, i):
+        """World i began a new episode: its map, and its replay rows from the next one on."""
+        self._maps[i] = _map_entry(self._vec.env(i))
         if self._replay is not None:
             self._replay_start[i] = len(self._replay)
             self._replay_end[i] = -1
@@ -267,15 +289,17 @@ class VecSagaEnv(object):
         }
 
     def episode_info(self, i):
-        """What the end of world i's episode tells a runner: numbers only."""
-        return _episode_info(self._vec.env(int(i)))
+        """What the end of world i's episode tells a runner: numbers only. Of the episode the last
+        step's flags speak of: where it ended world i's episode, that one's, auto-reset or not."""
+        return _episode_info(self._vec.figures(int(i)))
 
     def get_stats(self, i):
-        """World i's statistics, the per-agent lists included."""
-        return _stats(self._vec.env(int(i)))
+        """World i's statistics, the per-agent lists included, of the episode episode_info speaks of."""
+        return _stats(self._vec.figures(int(i)))
 
     def episode_seed(self, i):
-        return int(self._episode_seeds[i])
+        """The seed of the episode world i is in: an automatic reset moves it on by n_envs."""
+        return int(self._vec.seed(int(i)))
 
     def state_hash(self, i):
         """World i's determinism oracle."""
@@ -285,7 +309,7 @@ class VecSagaEnv(object):
         """Every world's map from the next reset on (SagaEnv.set_map_source)."""
         seed_mode = self.map_seed if map_seed is None else str(map_seed)
         self._vec.setMapSource(str(map_name), seed_mode)
-        self.map_name, self.map_seed = str(map_name), seed_mode
+        self.map_name, self.map_seed, self.map_set_size, self._map_set = str(map_name), seed_mode, None, None
 
     def advance(self, t_env):
         """Moves to the map the schedule has due at t_env environment steps, if it is
@@ -298,10 +322,19 @@ class VecSagaEnv(object):
             self.set_map_source(due)
         return self.map_name
 
+    def obs_field_names(self, agent_id=0):
+        """The name of every field of learner agent_id's observation, in its order."""
+        return [str(n) for n in self._vec.env(0).obsFieldNames(int(agent_id))]
+
+    def describe_obs(self, i, agent_id=0):
+        """World i's observation of learner agent_id as {field name: value}, raw, before any
+        normalising: for debugging and logging (SagaEnv.describe_obs)."""
+        values = np.asarray(self._vec.env(int(i)).obs(int(agent_id)), dtype=np.float32)
+        return dict(zip(self.obs_field_names(agent_id), (float(v) for v in values)))
+
     def map_info(self, i):
         """World i's map in the episode under way (SagaEnv.map_info)."""
-        jenv = self._vec.env(int(i))
-        return dict(_map_entry(jenv), name=str(jenv.mapName()))
+        return _map_info(self._vec.env(int(i)))
 
     def set_learner_name(self, name):
         """What trained the learners, for a replay file's player names (SagaEnv.set_learner_name)."""
@@ -324,16 +357,90 @@ class VecSagaEnv(object):
         for w in worlds:
             end = int(self._replay_end[w]) if self._replay_end[w] >= 0 else len(self._replay)
             actions = [row[w].tolist() for row in self._replay[int(self._replay_start[w]):end]]
-            episodes.append({"world": int(w), "seed": self.episode_seed(w), "actions": actions,
+            seed = self.episode_seed(w)
+            episodes.append({"world": int(w), "seed": seed, "actions": actions,
                              "hash": self.state_hash(w), "map": self._maps[w],
-                             "scripted": {str(k): v for k, v in self.scripted[w].items()}})
+                             **_episode_start(self.scripted[w], self._vec.placementOf(int(w), seed))})
         # The bots and the map are per EPISODE: a batch may hold a different one in every world.
-        maps = _map_texts([(self._maps[w], self._vec.env(w)) for w in worlds])
+        maps = _map_texts([(self._maps[w], self._vec.env(w).map()) for w in worlds], self._vec.env(0).gameDir())
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             json.dump(_replay_file(self, maps, episodes), f)
 
+    def export(self, folder):
+        """The JAX version's export of this environment's scenario: its path in `folder`, the folder the
+        exports are kept in. The file is named by the hash of what it was made from, written whole where
+        no file of that name is there and reused where one is (the same name is the same export).
+        Making it resets the first world many times, so reset the environment before it plays again."""
+        import os
+        from saga.sim.rl import Export
+        jenv = self._vec.env(0)
+        record = _replay_record(self)
+        path = os.path.join(folder, str(Export.name(jenv, record)))
+        if not os.path.isfile(path):
+            data = bytes(Export.bytes(jenv, None, record))
+            os.makedirs(folder, exist_ok=True)
+            part = path + ".part"
+            with open(part, "wb") as f:
+                f.write(data)
+            os.replace(part, path)
+        return path
+
     def close(self):
         pass
+
+
+def reset_base(seed, first, playing, n_envs):
+    """World 0's seed at a reset, the one rule of both vector environments (VecSagaEnv, VecSagaJax):
+    seed where one is given; first (the constructor's seed) at the first reset; otherwise past every
+    episode a world has begun, playing being each world's present seed: the next row of seed +
+    e * n_envs + i above the highest e any world reached. A world that began episodes inside a step
+    (auto_reset, reset_env) moves on by n_envs each time, so a count of resets alone would hand out
+    its seeds again."""
+    if seed is not None:
+        return int(seed)
+    if playing is None:
+        return int(first)
+    return max(int(s) - i for i, s in enumerate(playing)) + n_envs
+
+
+def scalarised(env, rewards):
+    """A batch's rewards (n_envs, n_agents) as the environment hands them: each learner's, or with
+    common_reward one a world, their sum or, with reward_scalarisation "mean", their mean."""
+    if not env.common_reward:
+        return rewards
+    return rewards.mean(axis=1) if env.reward_scalarisation == "mean" else rewards.sum(axis=1)
+
+
+def _replay_record(env):
+    """The replay's record the export carries (its "replay"), as JSON: what a replay file of the
+    export's episodes needs that only the game knows, so a JAX door writes the game's file from it
+    alone (pysaga.jaxenv.replay). "head" is the file's head (_replay_head: its format, the game's
+    numbers and the options, but the learner's name, which the door that writes the file gives);
+    "start" what an episode says of its start beside its seed and placement (_episode_start: world
+    0's bots by their specs as given, a trained policy's with its file's path and hash, the export
+    being world 0's); "entries" every map the export holds, in its order, as an episode records its
+    map, and "texts" the texts of those not generated (_export_maps), which a file holds under "maps"."""
+    import json
+    entries, texts = _export_maps(env._vec.env(0), env._map_set)
+    return json.dumps({"head": _replay_head(env, [env.scripted[0]]), "start": _episode_start(env.scripted[0], None),
+                       "entries": [_recorded_map(e) for e in entries], "texts": texts}, sort_keys=True)
+
+
+def _starts(env, starts):
+    """Where a reset takes its start: None, drawn from its seed; "bank", the bank's entry of the seed
+    on the map the seed plays (VecEnv.setStarts with StartBank.each's placements, one bank per map
+    of a set), refused with a map that changes by episode or by schedule. Set once, before the
+    first reset."""
+    if starts is None:
+        return None
+    if starts != "bank":
+        raise ValueError("starts is None or \"bank\", not %r" % (starts,))
+    if env.map_seed == "episode" or env.map_schedule:
+        raise ValueError("starts=\"bank\" holds the starts of known maps: give no map_seed=\"episode\" and no map_schedule")
+    from saga.sim.rl import StartBank
+    jpype = env._jpype
+    env._vec.setStarts(jpype.JArray(jpype.JLong, 2)([b.placements for b in StartBank.each(env._vec.env(0))]))
+    return starts
 
 
 def _schedule(spec):

@@ -51,10 +51,17 @@ class SagaEnv(MultiAgentEnv):
                  common_reward=False, reward_scalarisation="sum",
                  observability="full", progression=False, reward="dense",
                  mode="duel", team_size=2, scripted=None, kit="dealt", loadout=None, map_seed="fixed",
-                 map_schedule=None, monsters=0, frame_skip=4, normalise=None,
-                 time_limit=300, score_limit=None, cutoff=None, lives=5, zero_sum="none",
-                 action_space="primitive", masks=None, mask_fn=None, macro_interrupts=None, macro_check=0, **kwargs):
+                 map_set_size=None, map_schedule=None, monsters=0, frame_skip=4, normalise=None,
+                 time_limit=300, score_limit=None, cutoff=None, lives=5, pool=None, zero_sum="none",
+                 action_space="primitive", masks=None, mask_fn=None, macro_interrupts=None, macro_check=0,
+                 awaits=None, **kwargs):
         """
+        awaits names the learners whose action at a step may be -1, no decision: the
+        learner then decides nothing new, and its running macro runs on (its decision point
+        stays open) or its movement holds. A list of agent ids, or "all". It is what a slow
+        decider needs, a large model (pysaga.models); every other learner gives an action at
+        every step, and -1 is refused.
+
         action_space is "primitive" (the default: every action a single input, a key or a
         click's one step) or "macro" (a player's clicks: a step, a walk to a region or a
         landmark, a cast on a character followed until it ends, an untargeted use, and the
@@ -84,7 +91,10 @@ class SagaEnv(MultiAgentEnv):
         it changes: "fixed" (one map; a generated one from its own seed) or
         "episode" (a generated map for every episode, from a seed drawn from the
         episode's, so the episode's seed names its map). set_map_source changes it
-        between episodes -- a curriculum.
+        between episodes -- a curriculum. A set of maps: map_name a list of maps, or
+        map_seed="set" with map_set_size K (64 where not given, at most 1,024), K
+        maps the generator makes from map_name; an episode of seed s plays map
+        s mod K, the rule the JAX version takes too.
 
         observability selects the observation function, and nothing else. The
         transition function is identical in every mode, so the environment is a
@@ -128,6 +138,7 @@ class SagaEnv(MultiAgentEnv):
                                            was measured against
             "sparse"                       kills and deaths only
             {"kill": 1, "death": -1}       a linear combination, still in Java
+            "kill:1,death:-1"              the same as text, for a command line
             f(prev, actions, next, env)    anything at all, in Python
 
         A callable receives both GameState objects and returns one value per agent.
@@ -190,8 +201,8 @@ class SagaEnv(MultiAgentEnv):
                 % (", ".join(sorted(repr(k) for k in kwargs)),
                    "map_name, seed, root, common_reward, reward_scalarisation, "
                    "observability, progression, reward, mode, team_size, scripted, kit, loadout, map_seed, "
-                   "map_schedule, monsters, frame_skip, normalise, time_limit, score_limit, cutoff, lives, zero_sum, "
-                   "action_space, masks, mask_fn, macro_interrupts, macro_check"))
+                   "map_set_size, map_schedule, monsters, frame_skip, normalise, time_limit, score_limit, cutoff, lives, pool, zero_sum, "
+                   "action_space, masks, mask_fn, macro_interrupts, macro_check, awaits"))
         if map_schedule:
             # The schedule moves on with the environment steps the RUNNER counts:
             # the vectorised runner calls VecSagaEnv.advance, and nothing tells a
@@ -227,9 +238,11 @@ class SagaEnv(MultiAgentEnv):
         # and for the same reason: a run that looked like it measured something it
         # did not.
         self.loadout = _loadout(loadout)
-        scenario = _scenario(Scenario, mode, map_name, team_size, progression, kit, monsters, frame_skip,
-                             time_limit, score_limit, cutoff, lives, self.loadout)
+        map_set = _map_set(map_name, map_seed, map_set_size)
+        scenario = _scenario(Scenario, mode, _first_map(map_name, map_set), team_size, progression, kit, monsters,
+                             frame_skip, time_limit, score_limit, cutoff, lives, self.loadout, pool)
         self.round = _round_record(scenario)
+        self.pool = int(scenario.poolCapacity)
 
         self.mode = mode
         self.monsters = int(monsters)
@@ -253,15 +266,20 @@ class SagaEnv(MultiAgentEnv):
         space = _action_space(self, mask_fn)
         self._env = JSagaEnv(bridge.repo_root(root), scenario, obs_spec, space)
         self.map_seed = str(map_seed)
-        if self.map_seed != "fixed":
+        self.map_set_size = None if map_set_size is None else int(map_set_size)
+        if map_set is not None:
+            self._env.setMapSource(map_set)
+        elif self.map_seed != "fixed":
             self._env.setMapSource(map_name, self.map_seed)    # refused here, by name, if no map
 
         # Bots in the slots `scripted` names; the learners are the rest. Read
         # BEFORE the counts below, which are the learners'.
-        for slot, spec in _scripted_specs(scripted, int(self._env.nSlots()), 1)[0].items():
+        for slot, spec in scripted_specs(scripted, int(self._env.nSlots()), 1)[0].items():
             self._env.setScripted(slot, spec)
         self.scripted = {slot: spec for slot, spec in
-                         _scripted_specs(scripted, int(self._env.nSlots()), 1)[0].items()}
+                         scripted_specs(scripted, int(self._env.nSlots()), 1)[0].items()}
+        for k in _awaits(awaits, int(self._env.nAgents())):
+            self._env.awaitDecisions(k)
 
         self.n_agents = int(self._env.nAgents())
         self.episode_limit = int(self._env.episodeLimit())
@@ -304,14 +322,21 @@ class SagaEnv(MultiAgentEnv):
             episode_seed = self._seed + self._episode
             self._episode += 1
 
-        self._env.reset(episode_seed)
-        self._replay = {"seed": int(episode_seed), "actions": [], "map": _map_entry(self._env)}
+        # A placement given (options={"placement": p}) starts the episode there, as a bank's entry
+        # does; a replay file records it, and pysaga.replay starts the episode again from it
+        placement = (options or {}).get("placement")
+        if placement is None:
+            self._env.reset(episode_seed)
+        else:
+            self._env.reset(int(placement), episode_seed)
+        self._replay = {"seed": int(episode_seed), "actions": [], "map": _map_entry(self._env),
+                        "placement": None if placement is None else int(placement)}
         return self.get_obs(), self.get_env_info()
 
     def set_map_source(self, map_name, map_seed="fixed"):
         """Where the map comes from from the next reset on (see __init__): a curriculum's step."""
         self._env.setMapSource(str(map_name), str(map_seed))
-        self.map_name, self.map_seed = str(map_name), str(map_seed)
+        self.map_name, self.map_seed, self.map_set_size = str(map_name), str(map_seed), None
 
     def slot_of(self, agent_id):
         """The world slot learner agent_id stands in: the slots left over by `scripted`,
@@ -321,7 +346,7 @@ class SagaEnv(MultiAgentEnv):
     def map_info(self):
         """The map of the episode under way: its source, the generator's seed (-1 for
         a map that is a name or a file), its name and its simHash."""
-        return dict(_map_entry(self._env), name=str(self._env.mapName()))
+        return _map_info(self._env)
 
     def step(self, actions):
         """Returns (obs, reward, terminated, truncated, info)."""
@@ -411,6 +436,10 @@ class SagaEnv(MultiAgentEnv):
         named by the slot its observation block describes."""
         return [str(n) for n in self._env.actionNames(int(agent_id))]
 
+    def awaiting(self):
+        """The learners that may be given no decision (-1), as the game holds them (see awaits)."""
+        return [k for k in range(self.n_agents) if bool(self._env.awaitsDecisions(k))]
+
     def at_decision_point(self):
         """Per learner, whether its next action is its own choice: always in the primitive
         layout; in the macro layout False while a macro runs between its decision points."""
@@ -434,7 +463,9 @@ class SagaEnv(MultiAgentEnv):
         built when asked.
         """
         names = [str(n) for n in self._env.obsFieldNames(int(agent_id))]
-        values = self.get_obs_agent(agent_id)
+        # Raw, whatever normalise is: a person reads a field by its name, and a normalised number
+        # under a name such as health means nothing (get_obs_agent hands the learner's)
+        values = np.asarray(self._env.obs(int(agent_id)), dtype=np.float32)
         return dict(zip(names, (float(v) for v in values)))
 
     def get_env_info(self):
@@ -495,9 +526,9 @@ class SagaEnv(MultiAgentEnv):
             return
         episodes = [{"world": 0, "seed": self._replay["seed"], "actions": self._replay["actions"],
                      "hash": int(self._env.hash()), "map": self._replay["map"],
-                     "scripted": {str(k): v for k, v in self.scripted.items()}}]
+                     **_episode_start(self.scripted, self._replay["placement"])}]
         with open(path, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(_replay_file(self, _map_texts([(self._replay["map"], self._env)]), episodes), f)
+            json.dump(_replay_file(self, _map_texts([(self._replay["map"], self._env.map())], self._env.gameDir()), episodes), f)
 
     # --------------------------------------- beyond the EPyMARL interface
 
@@ -540,28 +571,99 @@ def replay_version():
     return int(jpype.JClass("saga.sim.rl.ReplayFile").VERSION)
 
 
-def _replay_file(env, maps, episodes):
-    """A whole replay file, the one writer SagaEnv.save_replay and VecSagaEnv.save_replay share: its
-    format, the game's numbers it was played under (World.DYNAMICS, and Bots.VERSION where an
-    episode plays a built-in bot, Bots.isBuiltin), the options, the maps and the episodes. The
-    numbers refuse nothing: ReplayFile.across says how they differ when the file is read."""
+def _episode_start(scripted, placement):
+    """What a replay file says of an episode's start beside its seed, the one writer both
+    environments share: its bots by slot, the placement it began from where one was given (a bank's
+    entry; else drawn from the seed), and each trained slot's policy file's hash
+    (Export.policyHash), by which the game refuses a file at that path that is another policy."""
+    import jpype
+    export = jpype.JClass("saga.sim.rl.Export")
+    out = {"scripted": {str(k): v for k, v in scripted.items()}}
+    if placement is not None:
+        out["placement"] = int(placement)
+    policies = {str(k): str(export.policyHash(v)) for k, v in scripted.items() if export.filed(v)}
+    if policies:
+        out["policies"] = policies
+    return out
+
+
+def _awaits(awaits, n_agents):
+    """The learners that may be given no decision, as a sorted list: none, "all" or a list of ids."""
+    if awaits is None or awaits == []:
+        return []
+    if awaits == "all":
+        return list(range(n_agents))
+    if isinstance(awaits, str):
+        raise ValueError("awaits is a list of agent ids or \"all\", not %r" % (awaits,))
+    ids = sorted(set(int(k) for k in awaits))
+    bad = [k for k in ids if k < 0 or k >= n_agents]
+    if bad:
+        raise ValueError("awaits names agents %s; the learners are agents 0 to %d" % (bad, n_agents - 1))
+    return ids
+
+
+def _replay_head(env, scripted):
+    """A replay file's head, the one writer of it: its format, the game's numbers it was played
+    under (World.DYNAMICS, and Bots.VERSION where an episode plays a built-in bot, Bots.isBuiltin;
+    scripted is each episode's bots by slot) and the options but the learner's name, which the
+    file's writer adds. SagaEnv's and VecSagaEnv's files take it, and an export's replay record
+    carries it (VecSagaEnv.export), from which a JAX door writes the file without Java. The numbers
+    refuse nothing: ReplayFile.across says how they differ when the file is read."""
     import jpype
     bots = jpype.JClass("saga.sim.rl.Bots")
-    builtin = any(bots.isBuiltin(spec) for e in episodes for spec in e["scripted"].values())
+    builtin = any(bots.isBuiltin(spec) for one in scripted for spec in one.values())
     return {"format": "saga-replay", "version": replay_version(),
             "dynamics": int(jpype.JClass("saga.sim.World").DYNAMICS),
             **({"bots": int(bots.VERSION)} if builtin else {}),
-            "env": _replay_env(env), "maps": maps, "episodes": episodes}
+            "env": {k: (_shown(v) if k == "map_name" else v) for k, v in _replay_env(env).items() if k != "learner"}}
+
+
+def _shown(source):
+    """A map source, a list of them or a bot's spec as a replay file records it: by name, never by
+    folder, through the game's one writer of that form (ReplaySources.shown)."""
+    import jpype
+    shown = jpype.JClass("saga.sim.rl.ReplaySources").shown
+    return [str(shown(s)) for s in source] if isinstance(source, (list, tuple)) else str(shown(source))
+
+
+def _recorded_map(entry):
+    """An episode's map entry as a replay file records it: its source by name (_shown)."""
+    return dict(entry, source=_shown(entry["source"]))
+
+
+def _replay_file(env, maps, episodes):
+    """A whole replay file, the one writer SagaEnv.save_replay and VecSagaEnv.save_replay share: the
+    head (_replay_head), the learner's name, the maps and the episodes."""
+    head = _replay_head(env, [e["scripted"] for e in episodes])
+    episodes = [dict(e, map=_recorded_map(e["map"])) if e.get("map") else e for e in episodes]
+    return dict(head, env=dict(head["env"], learner=getattr(env, "learner_name", None)), maps=maps, episodes=episodes)
+
+
+def render_environment(env):
+    """The environment a game look's render child builds its world from, as text: a replay file
+    (the one writer, _replay_file) of one episode with no action, of the map the environment
+    plays now, seed 0. A frame's state comes whole with its request, so nothing of an episode
+    is in it: every episode of one map gives the same text, and another map another text (the
+    child's key, frames.GameLook)."""
+    import json
+    entry = _map_entry(env._env)
+    episodes = [{"world": 0, "seed": 0, "actions": [], "map": entry, **_episode_start(env.scripted, None)}]
+    return json.dumps(_replay_file(env, _map_texts([(entry, env._env.map())], env._env.gameDir()), episodes), sort_keys=True)
 
 
 def _replay_env(env):
     """A replay file's "env": the options an environment was built with, the one writer that
     SagaEnv.replay_env and VecSagaEnv.save_replay share, so an option is recorded once."""
-    return {"map_name": env.map_name, "map_seed": env.map_seed, "mode": env.mode, "team_size": env.team_size,
+    return {"map_name": env.map_name, "map_seed": env.map_seed,
+            **({"map_set_size": env.map_set_size} if getattr(env, "map_set_size", None) is not None else {}),
+            "mode": env.mode, "team_size": env.team_size,
             "kit": env.kit, "progression": env.progression,
             "monsters": env.monsters, "frame_skip": env.frame_skip, "observability": env.observability, **env.round,
+            # The ability pool's rows, named only where the scenario names another than the default
+            **({"pool": env.pool} if env.pool != int(_pool_default()) else {}),
             "reward": env.reward_name, "zero_sum": env.zero_sum, "learner": getattr(env, "learner_name", None),
-            "normalise": env.normalise,
+            # The normaliser by its content, never its folder (pysaga.normalise.named)
+            "normalise": _normaliser_named(env),
             # The macro layout only, with what decides which recorded actions count (its interrupts
             # and check). A user's mask_fn cannot travel: the file says one was applied, and a reader
             # drops the flag -- the recorded actions never ask a mask again, so the episode replays
@@ -570,7 +672,15 @@ def _replay_env(env):
             **({"mask_fn_applied": True} if getattr(env, "mask_fn", None) is not None else {}),
             # Only where one was given: an older pysaga builds its environment from these options and
             # refuses one it does not know, so a file without a loadout stays readable by it
-            **({"loadout": {str(k): v for k, v in env.loadout.items()}} if env.loadout else {})}
+            **({"loadout": {str(k): v for k, v in env.loadout.items()}} if env.loadout else {}),
+            # The learners that may be given no decision (-1), a large model's (pysaga.models): only where any
+            **({"awaits": env.awaiting()} if hasattr(env, "awaiting") and env.awaiting() else {})}
+
+
+def _normaliser_named(env):
+    """The normaliser the environment applies, named by the bytes it loaded (pysaga.normalise.named)."""
+    from .normalise import named
+    return named(getattr(env, "_norm", None))
 
 
 def _spec(item, what):
@@ -677,23 +787,84 @@ def _loadout(spec):
     return dict(sorted(out.items()))
 
 
+def _map_info(jenv):
+    """The episode's map for map_info, in every environment alike (SagaEnv, VecSagaEnv, VecSagaJax):
+    as a replay file records it (_recorded_map: a file by its name, never its folder), so map_info
+    is the same whatever folder the map was given from, and the same as the JAX version's, which
+    knows a map from its export's record alone."""
+    return dict(_recorded_map(_map_entry(jenv)), name=str(jenv.mapName()))
+
+
 def _map_entry(jenv):
-    """The map of the episode a Java SagaEnv is in, as a replay file records it."""
+    """The map of the episode a Java SagaEnv is in, its source as given (_recorded_map shows it by name)."""
     return {"source": str(jenv.episodeMapSource()), "seed": int(jenv.mapSeed()), "sim_hash": str(jenv.mapSimHash())}
 
 
-def _map_texts(pairs):
-    """{simHash: map file text} for every map of (entry, Java env) that is not
-    generated -- a generated map is made again from its source and seed."""
+def _map_texts(pairs, game_dir):
+    """{simHash: map file text} for every (entry, Java SimMap) whose map is not generated -- a
+    generated map is made again from its source and seed -- and is the entry's (a world gone on to
+    another map gives none), its text by the game's rule (SagaEnv.textOf) read in game_dir."""
+    import jpype
+    text_of = jpype.JClass("saga.sim.rl.SagaEnv").textOf
     out = {}
-    for entry, jenv in pairs:
-        if entry["seed"] < 0 and entry["sim_hash"] not in out and str(jenv.mapSimHash()) == entry["sim_hash"]:
-            out[entry["sim_hash"]] = str(jenv.mapText())
+    for entry, sm in pairs:
+        if entry["seed"] < 0 and entry["sim_hash"] not in out and str(sm.simHash) == entry["sim_hash"]:
+            out[entry["sim_hash"]] = str(text_of(sm, game_dir))
     return out
 
 
+def _export_maps(jenv, map_set):
+    """Every map an export of this environment holds, in its order (a set's members, else the
+    episode's one), each as a replay file records an episode's map, and the texts of those not
+    generated (_map_texts): what the export's replay record carries for a JAX door's episodes. A
+    member's entry is what the game installs for it (SagaEnv.memberMap): its source, its own seed
+    where it is generated, else -1."""
+    if map_set is None:
+        pairs = [(_map_entry(jenv), jenv.map())]
+    else:
+        pairs = []
+        for m in range(int(map_set.size())):
+            member, sm = map_set.member(m), jenv.memberMap(m)
+            pairs.append(({"source": str(member.text), "seed": int(member.mapSeed(0)) if member.generated() else -1,
+                           "sim_hash": str(sm.simHash)}, sm))
+    return [e for e, _ in pairs], _map_texts(pairs, jenv.gameDir())
+
+
+def _pool_default():
+    """The ability pool's rows a scenario has unless it names another: the game's own number."""
+    import jpype
+    return jpype.JClass("saga.sim.GameState").DEFAULT_POOL
+
+
+#: A sample's maps where map_set_size is not given (the JAX plan: 64 by default, up to MapSource.SET_MOST).
+MAP_SET_SIZE = 64
+
+
+def _map_set(map_name, map_seed, map_set_size):
+    """The game's source of a set of maps, or None for one map, the one reading of the options both
+    environments share: map_name a list of maps (MapSource.set), or map_seed="set" and map_set_size
+    K, a sample of K maps of the generated map_name (MapSource.sample). Refused by name where the
+    options say neither or contradict each other."""
+    import jpype
+    MapSource = jpype.JClass("saga.sim.rl.MapSource")
+    if isinstance(map_name, (list, tuple)):
+        if str(map_seed) != "fixed" or map_set_size is not None:
+            raise ValueError("a list of maps is a set of those maps: give map_seed=\"fixed\" and no map_set_size")
+        return MapSource.set(jpype.JArray(jpype.JString)([str(m) for m in map_name]))
+    if str(map_seed) == "set":
+        return MapSource.sample(str(map_name), int(MAP_SET_SIZE if map_set_size is None else map_set_size))
+    if map_set_size is not None:
+        raise ValueError("map_set_size is a sample's number of maps, with map_seed=\"set\"")
+    return None
+
+
+def _first_map(map_name, map_set):
+    """The map a scenario is built on: a set's first member, else map_name."""
+    return map_name if map_set is None else str(map_set.member(0).text)
+
+
 def _scenario(Scenario, mode, map_name, team_size, progression, kit="dealt", monsters=0, frame_skip=4,
-              time_limit=300, score_limit=None, cutoff=None, lives=5, loadout=None):
+              time_limit=300, score_limit=None, cutoff=None, lives=5, loadout=None, pool=None):
     """The Java Scenario for a mode -- the one place the mode names are read.
 
     Shared by SagaEnv and VecSagaEnv, so neither can enumerate the modes a second
@@ -740,6 +911,9 @@ def _scenario(Scenario, mode, map_name, team_size, progression, kit="dealt", mon
     o.cutoff = float(cutoff or 0)
     o.lives = int(lives)
     o.frameSkip = int(frame_skip)
+    # The ability pool's rows: fewer than the game's own steps faster in JAX, and a cast into a
+    # full pool is refused (notes/rl.md); None is the game's own
+    o.pool = int(_pool_default() if pool is None else pool)
     try:
         scenario = Scenario.build(o)
     except jpype.JException as e:
@@ -776,7 +950,9 @@ def _zero_sum(env, zero_sum, python_reward, common_reward):
 
 
 def _reward(RewardFunction, reward):
-    """The Java reward for a spec: a name or a dict of weights. None for a callable."""
+    """The Java reward for a spec: a name, weights as text ("kill:1,death:-1") or a dict of
+    weights. None for a callable. RewardFunction.byName reads a name and the text, and a weighted
+    reward's name (reward_name, a replay file's reward) is that text, so it rebuilds the reward."""
     if callable(reward):
         return None
     if isinstance(reward, dict):
@@ -811,7 +987,7 @@ def _scripted_string(spec, n_slots):
     return out
 
 
-def _scripted_specs(spec, n_slots, n_worlds):
+def scripted_specs(spec, n_slots, n_worlds):
     """Which slots the bots take, per world: [{slot: name}, ...], one dict a world.
 
     A string names the bot for every slot but the first, or slots by number in
@@ -847,45 +1023,54 @@ def _scripted_specs(spec, n_slots, n_worlds):
 
 
 def _stats(jenv):
-    """get_stats() of one Java environment: the summed keys, the winner and the lists.
+    """get_stats() of one Java environment, or of a world's figures (VecEnv.figures), which answer
+    by the same names: the summed keys, the winner and the lists (stats_of)."""
+    n = int(jenv.nAgents())
+    return stats_of([int(jenv.kills(i)) for i in range(n)], [int(jenv.deaths(i)) for i in range(n)],
+                    [int(jenv.damage(i)) for i in range(n)], [int(jenv.team(i)) for i in range(n)],
+                    [int(jenv.type(i)) for i in range(n)], [int(jenv.slotTeam(s)) for s in range(int(jenv.nSlots()))],
+                    int(jenv.decisions()), int(jenv.winner()))
+
+
+def stats_of(kills, deaths, damage, teams, types, slot_teams, decisions, winner):
+    """get_stats() from its numbers, a learner's list each, whichever environment counted them.
 
     The lists are the LEARNERS'. teams_in_round is every side in the world, bots
     included, so a win flag exists for the side a learner fights even when nobody
     learns on it.
     """
-    n = int(jenv.nAgents())
-    kills = [int(jenv.kills(i)) for i in range(n)]
-    deaths = [int(jenv.deaths(i)) for i in range(n)]
-    damage = [int(jenv.damage(i)) for i in range(n)]
-    teams = [int(jenv.team(i)) for i in range(n)]
-    types = [int(jenv.type(i)) for i in range(n)]
-    sides = sorted({int(jenv.slotTeam(s)) for s in range(int(jenv.nSlots()))})
-
     return {
-        "teams_in_round": sides,
+        "teams_in_round": sorted(set(slot_teams)),
         "kills": sum(kills),
         "deaths": sum(deaths),
         "damage": sum(damage),
-        "decisions": int(jenv.decisions()),
+        "decisions": decisions,
 
-        "winner": int(jenv.winner()),
-        "kills_per_agent": kills,
-        "deaths_per_agent": deaths,
-        "damage_per_agent": damage,
-        "team_per_agent": teams,
-        "type_per_agent": types,
+        "winner": winner,
+        "kills_per_agent": list(kills),
+        "deaths_per_agent": list(deaths),
+        "damage_per_agent": list(damage),
+        "team_per_agent": list(teams),
+        "type_per_agent": list(types),
     }
 
 
 def _episode_info(jenv):
-    """episode_info() of one Java environment: numbers only -- see SagaEnv.episode_info."""
-    stats = _stats(jenv)
+    """episode_info() of one Java environment, or of a world's figures (VecEnv.figures): numbers
+    only -- see SagaEnv.episode_info."""
+    from saga.sim.rl import SagaEnv as JSagaEnv
+    return episode_info_of(_stats(jenv), int(JSagaEnv.WINNER_DRAW), int(JSagaEnv.WINNER_LOST))
+
+
+def episode_info_of(stats, draw, lost):
+    """episode_info() from get_stats(): numbers only, a win flag per side and the draw's and the
+    loss's (draw and lost, the winner's codes for them)."""
     info = {k: stats[k] for k in ("kills", "deaths", "damage", "decisions")}
     winner = stats["winner"]
     for team in stats["teams_in_round"]:
         info["win_team%d" % team] = 1 if winner == team else 0
-    info["draw"] = 1 if winner == jenv.WINNER_DRAW else 0
-    info["lost"] = 1 if winner == jenv.WINNER_LOST else 0
+    info["draw"] = 1 if winner == draw else 0
+    info["lost"] = 1 if winner == lost else 0
     return info
 
 

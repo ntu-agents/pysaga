@@ -86,8 +86,7 @@ def main():
     if bridge.installed():
         out = os.path.abspath("saga_replay.json")
     else:
-        out = os.path.join(os.environ.get("SAGA_HOME", os.path.expanduser("~/.saga-online")),
-                           "local", "saga_replay.json")
+        out = os.path.join(bridge.home(), "local", "saga_replay.json")
         os.makedirs(os.path.dirname(out), exist_ok=True)
     env.save_replay(out)
     print("   replay written      %s" % out)

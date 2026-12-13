@@ -179,6 +179,12 @@ def _owner_only_acl(path, run):
         left(str(ex))
 
 
+def home():
+    """The game's home folder, where a checkout's working files live: SAGA_HOME where it is set and
+    not empty, else ~/.saga-online, as run-local.sh names it."""
+    return os.environ.get("SAGA_HOME") or os.path.expanduser("~/.saga-online")
+
+
 def write_text(path, text):
     """A text file the package writes whole: UTF-8 and LF on every system, whatever reads it (a program
     of another language, a person). Path.write_text names no newline before Python 3.10, which the
