@@ -201,6 +201,9 @@ gained the hotbar's 18 numbers (the observation function's number 3; this versio
 | JaxMARL, 4,096 worlds on the GPU | 1.3 million | 1 minute | 2 minutes | 2.5 minutes |
 | EPyMARL on the package's own environment, 128 worlds | 17,000 | 4 minutes | not in 75 minutes | not in 75 minutes |
 
+On an Apple M4 Pro laptop, EPyMARL on the package's own environment steps about 28,000 times a
+second at 128 worlds.
+
 The times are from launch, the JaxMARL compile included; the export, written once before, is not.
 Each is the median of three seeds, after each side's settings were tuned on a fourth. EPyMARL's
 runs had one CPU core (two threads). Given 32 cores, it stepped about a tenth faster at the same
