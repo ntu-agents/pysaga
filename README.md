@@ -106,3 +106,16 @@ a change to one of those files, open an issue rather than a pull request.
 - **Saga Online** (the game): the game repository's
   [Issues](https://github.com/saga-online/saga-online-client/issues). Or send a report from
   the game, as its [playing guide](https://github.com/saga-online/saga-online-client/blob/main/docs/playing.md#reporting-a-problem) explains.
+
+## Books
+
+If you would like to learn more about MARL, and AI research in general, check out these books:
+
+* [Multi-Agent Reinforcement Learning: Foundations and Modern Approaches](https://www.marl-book.com/) (MIT Press, free download)
+* [Becoming an AI Researcher: Practical Advice for Graduate Students](https://phd-in-ai.com/) (Cambridge University Press)
+
+<p>
+  <a href="https://www.marl-book.com/"><img src="docs/books/marl-book-cover.jpg" alt="Multi-Agent Reinforcement Learning: Foundations and Modern Approaches" height="240"></a>
+  &nbsp;
+  <a href="https://phd-in-ai.com/"><img src="docs/books/aiphd-book-cover.jpg" alt="Becoming an AI Researcher: Practical Advice for Graduate Students" height="240"></a>
+</p>
