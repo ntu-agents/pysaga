@@ -1,12 +1,11 @@
 Published from the development repository by ./run-local.sh publish.
 Edit these files there; the next publish rewrites them.
 
-build: ba204b9e-20261214044040
-version: 0.3.2432
+build: d912f6c3-20261216062839
+version: 0.3.2505
 demo state hash: -7711394776775659998
 compatibility: dynamics=9 schema=4 actions=1 layout=8edaf1354cb4 observation=4 content=7712db7920dc bots=2
-docs: e1a15e6b
-date: 2026-12-15 09:22
+date: 2026-12-16 06:34
 
 published paths:
   .github/workflows/wheel.yml
@@ -89,6 +88,13 @@ published paths:
   pysaga/models.py
   pysaga/normalise.py
   pysaga/offline.py
+  pysaga/render_status.py
   pysaga/replay.py
   pysaga/replay_viewer.html
   pysaga/vec.py
+  pysaga/video/__init__.py
+  pysaga/video/__main__.py
+  pysaga/video/compose.py
+  pysaga/video/finder.py
+  pysaga/video/mp4.py
+  pysaga/video/spec.py

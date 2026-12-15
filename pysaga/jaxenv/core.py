@@ -733,6 +733,11 @@ class Export:
                     self.layout.pop(name, None)
             bank = meta["bank"]
             self.bank_size = int(bank["size"])
+            # A start's entry is the seed modulo the bank's size, or a set's map and its part of the
+            # bank by the seed (env.start_entry): a long divided by at most jmath.LONG_DIVISOR_MOST
+            if not 1 <= self.bank_size <= jmath.LONG_DIVISOR_MOST:
+                raise Refused("%s: a bank of %d starts, outside 1 to the %d a seed is divided by"
+                              % (path, self.bank_size, jmath.LONG_DIVISOR_MOST))
             self.bank_finite = bool(bank["finite"])
             first = reader.state(self.schema, self.capacity, self.pool, archive, "start/", path)
             self.first = {k: jnp.asarray(v) for k, v in first.items() if k in self.layout}

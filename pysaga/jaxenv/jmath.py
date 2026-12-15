@@ -25,12 +25,19 @@ has a meaning in Python or JAX that is not the game's on some value.
 """
 import jax.numpy as jnp
 from jax import lax
+import numpy as np
 
 I32 = jnp.int32
 U32 = jnp.uint32
 
 #: The largest whole root of an int, isqrt(2^31 - 1): a square of a larger one passes 2^31.
 ROOT_MOST = 46340
+
+#: The largest divisor floor_mod_long and floor_div_long take: their partial products and dividends
+#: stay below 2^32 for n up to 2^16. A divisor known when a program is made is checked by
+#: _long_divisor; one that is data (a set's part of the bank) is bounded where the export is read
+#: (core.Export refuses a bank larger).
+LONG_DIVISOR_MOST = 2 ** 16
 
 #: What a fraction of a table is counted in: a share of 150 is 1.5.
 HUNDRED = 100
@@ -149,14 +156,23 @@ def add_long(low, high, b):
     return sum_low, high + extend + carry
 
 
+def _long_divisor(n):
+    """n as floor_mod_long and floor_div_long take it: a divisor known now (a Python or numpy int)
+    refused outside 1 to LONG_DIVISOR_MOST, where their products would pass 2^32; one that is data
+    passed on, its bound held where it is read."""
+    if isinstance(n, (int, np.integer)) and not 1 <= n <= LONG_DIVISOR_MOST:
+        raise ValueError("a long's divisor of %d, outside 1 to %d" % (n, LONG_DIVISOR_MOST))
+    return n
+
+
 def floor_mod_long(low, high, n):
-    """Math.floorMod(long, int) for 1 <= n <= 65536: the remainder with the divisor's sign, in [0, n).
+    """Math.floorMod(long, int) for 1 <= n <= LONG_DIVISOR_MOST: the remainder with the divisor's sign, in [0, n).
 
     The long's words, read unsigned, give U = high * 2^32 + low; each product below stays under
     2^32 for such n. A negative long is U - 2^64, so 2^64 mod n is taken off where the sign is set.
     """
     low, high = jnp.asarray(low, U32), jnp.asarray(high, U32)
-    m = _unsigned(jnp.maximum(_int(n), 1))
+    m = _unsigned(jnp.maximum(_int(_long_divisor(n)), 1))
     r32 = lax.rem(jnp.asarray(0, U32) - m, m)                                    # 2^32 mod n
     u = lax.rem(lax.rem(high, m) * r32 + lax.rem(low, m), m)
     r64 = lax.rem(r32 * r32, m)                                                  # 2^64 mod n
@@ -165,7 +181,7 @@ def floor_mod_long(low, high, n):
 
 
 def floor_div_long(low, high, n):
-    """Math.floorDiv(long, int) for 1 <= n <= 65536, the quotient as two words.
+    """Math.floorDiv(long, int) for 1 <= n <= LONG_DIVISOR_MOST, the quotient as two words.
 
     A non-negative long is divided as an unsigned one, digit by digit of 16 bits, each partial
     remainder below n so each step's dividend stays under 2^32. A negative long S gives
@@ -173,7 +189,7 @@ def floor_div_long(low, high, n):
     the quotient of the inverted bits, inverted.
     """
     low, high = jnp.asarray(low, U32), jnp.asarray(high, U32)
-    m = _unsigned(jnp.maximum(_int(n), 1))
+    m = _unsigned(jnp.maximum(_int(_long_divisor(n)), 1))
     negative = high >= jnp.asarray(0x80000000, U32)
     flip = jnp.where(negative, jnp.asarray(0xFFFFFFFF, U32), jnp.asarray(0, U32))
     low, high = low ^ flip, high ^ flip

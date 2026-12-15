@@ -633,8 +633,10 @@ def replay():
           "%d against %d" % (again.state_hash(), r["episodes"][0]["hash"]))
     import jpype
     dynamics, bots = int(jpype.JClass("saga.sim.World").DYNAMICS), int(jpype.JClass("saga.sim.rl.Bots").VERSION)
-    check("it names the game's dynamics and, as a built-in bot plays, the bots' version",
-          r.get("dynamics") == dynamics and r.get("bots") == bots, "dynamics %s, bots %s" % (r.get("dynamics"), r.get("bots")))
+    schema = int(jpype.JClass("saga.sim.GameState").SCHEMA)
+    check("it names the game's dynamics, the state's schema and, as a built-in bot plays, the bots' version",
+          r.get("dynamics") == dynamics and r.get("schema") == schema and r.get("bots") == bots,
+          "dynamics %s, schema %s, bots %s" % (r.get("dynamics"), r.get("schema"), r.get("bots")))
     alone = SagaEnv(map_name=GREENHAVEN, kit="basic")
     alone.reset(seed=3)
     alone.step([0] * alone.n_agents)
@@ -813,6 +815,30 @@ def maps():
           and '"format": "saga-map"' in r["maps"][h], h[:12])
     run = subprocess.run([sys.executable, "-m", "pysaga.replay", path, "-o", page], env=_child_env(), capture_output=True, text=True, encoding="utf-8")
     check("and replays from the text it carries", run.returncode == 0 and "hash ok" in run.stdout, run.stdout.strip()[-80:])
+    # Recorded again from an environment a replay built (replays.options, on the map's text, compiled in
+    # memory): the new file names the map by its name and carries its text, never "text:" and its JSON,
+    # and replays to the same hash (notes/replays.md, *A map given by its text*)
+    options = replays.options(path, 0)
+    again = SagaEnv(**options)
+    e0 = r["episodes"][0]
+    again.reset(seed=e0["seed"])
+    for acts in e0["actions"]:
+        again.step(acts)
+    path2 = os.path.join(tempfile.gettempdir(), "saga-conformance-again.json")
+    again.save_replay(path2)
+    raw = open(path2, encoding="utf-8").read()
+    r2 = json.loads(raw)
+    # named by the name the map gives itself, which a text carries (a file's name is not in it)
+    own = json.loads(r["maps"][h])["name"]
+    held = {"built on the text": str(options["map_name"]).startswith("text:"),
+            "named in env": r2["env"]["map_name"] == own,
+            "named in its episode": r2["episodes"][0]["map"]["source"] == own,
+            "its text carried": list(r2["maps"]) == [h], "no text: written": '"text:' not in raw,
+            "the same hash": again.state_hash() == e0["hash"]}
+    check("a replay recorded again from a replayed map names it and carries its text, never the text as its name",
+          all(held.values()), ", ".join(k for k, v in held.items() if not v) or r2["env"]["map_name"])
+    run = subprocess.run([sys.executable, "-m", "pysaga.replay", path2, "-o", page], env=_child_env(), capture_output=True, text=True, encoding="utf-8")
+    check("and replays to the same hash", run.returncode == 0 and "hash ok" in run.stdout, run.stdout.strip()[-80:])
 
     # A map naming a tileset nobody has still replays, plain like any other
     text = json.loads(r["maps"][h])

@@ -604,8 +604,8 @@ def _awaits(awaits, n_agents):
 
 def _replay_head(env, scripted):
     """A replay file's head, the one writer of it: its format, the game's numbers it was played
-    under (World.DYNAMICS, and Bots.VERSION where an episode plays a built-in bot, Bots.isBuiltin;
-    scripted is each episode's bots by slot) and the options but the learner's name, which the
+    under (World.DYNAMICS, GameState.SCHEMA, which the recorded hash covers, and Bots.VERSION where
+    an episode plays a built-in bot, Bots.isBuiltin; scripted is each episode's bots by slot) and the options but the learner's name, which the
     file's writer adds. SagaEnv's and VecSagaEnv's files take it, and an export's replay record
     carries it (VecSagaEnv.export), from which a JAX door writes the file without Java. The numbers
     refuse nothing: ReplayFile.across says how they differ when the file is read."""
@@ -614,6 +614,7 @@ def _replay_head(env, scripted):
     builtin = any(bots.isBuiltin(spec) for one in scripted for spec in one.values())
     return {"format": "saga-replay", "version": replay_version(),
             "dynamics": int(jpype.JClass("saga.sim.World").DYNAMICS),
+            "schema": int(jpype.JClass("saga.sim.GameState").SCHEMA),
             **({"bots": int(bots.VERSION)} if builtin else {}),
             "env": {k: (_shown(v) if k == "map_name" else v) for k, v in _replay_env(env).items() if k != "learner"}}
 
@@ -624,6 +625,13 @@ def _shown(source):
     import jpype
     shown = jpype.JClass("saga.sim.rl.ReplaySources").shown
     return [str(shown(s)) for s in source] if isinstance(source, (list, tuple)) else str(shown(source))
+
+
+def _said(source):
+    """A map source as a message says it, through the game's one rule (MapSource.said): a map given by
+    its text by the start of its hash, never its JSON; any other as written."""
+    import jpype
+    return str(jpype.JClass("saga.sim.rl.MapSource").said(str(source)))
 
 
 def _recorded_map(entry):

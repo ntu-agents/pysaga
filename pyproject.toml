@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pysaga"
-version = "0.3.2432"
+version = "0.3.2505"
 description = "Saga Online as a multi-agent reinforcement learning environment"
 requires-python = ">=3.9"
 # The Python code: Apache 2.0. The bundled simulation and data (pysaga/_data): LICENSE-SIMULATION.md
@@ -16,8 +16,12 @@ license = "Apache-2.0 AND LicenseRef-Saga-Simulation"
 license-files = ["LICENSE", "NOTICE", "LICENSE-SIMULATION.md"]
 dependencies = ["jpype1>=1.5", "numpy"]
 
+[project.optional-dependencies]
+# pysaga.video's encoder: ffmpeg, without a system install
+video = ["imageio-ffmpeg"]
+
 [tool.setuptools]
-packages = ["pysaga", "pysaga.epymarl", "pysaga.jaxenv"]
+packages = ["pysaga", "pysaga.epymarl", "pysaga.jaxenv", "pysaga.video"]
 include-package-data = false
 
 [tool.setuptools.package-data]

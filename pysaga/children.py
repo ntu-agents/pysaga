@@ -6,7 +6,7 @@ thread that reads its stream into a queue: a child that stops answering is ended
 name, with its log's last lines, and never holds its owner. A child that ends is refused the same
 way. Every child still standing is ended when its owner closes it and when the interpreter exits.
 
-The game look's render (pysaga.frames.GameLook) is its one user so far. A short command that pysaga
+Its users: the game look's render (pysaga.frames.GameLook) and a video's encoder (pysaga.video.mp4). A short command that pysaga
 runs to its end (bridge's build-dir ask, java's version) is no child and does not pass here.
 """
 import atexit
@@ -105,14 +105,15 @@ class Child(object):
         out, self._held = self._held[:n], self._held[n:]
         return out
 
-    def close(self):
-        """Ends the child: its input closed, then killed past GRACE. Returns its exit status."""
+    def close(self, grace=GRACE):
+        """Ends the child: its input closed, then killed past `grace` seconds (GRACE; an encoder
+        finishing its file is given longer). Returns its exit status."""
         try:
             self._p.stdin.close()
         except (OSError, ValueError):
             pass
         try:
-            status = self._p.wait(timeout=GRACE)
+            status = self._p.wait(timeout=grace)
         except subprocess.TimeoutExpired:
             self._p.kill()
             status = self._p.wait()

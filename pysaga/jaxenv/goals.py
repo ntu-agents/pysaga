@@ -32,8 +32,21 @@ WORDS = {
     "goal_run": ("goalRun.deaths", "goalRun.lost", "goalRun.ended"),
 }
 
-_GO_X, _GO_Y, _RESOLVED, _STOPPING, _REPLACED, _KEPT = range(6)
-_DEATHS, _LOST, _ENDED = range(3)
+
+
+def word(words, name):
+    """A word's place in a record's words, by its name: the one way a part finds a word it keeps,
+    so no place is stated beside the names. A name the words do not hold is refused."""
+    if words.count(name) != 1:
+        raise core.Refused("%s is not one word of %s" % (name, list(words)))
+    return words.index(name)
+
+
+_GO_X, _GO_Y, _RESOLVED, _STOPPING, _REPLACED, _KEPT = (word(WORDS["go_to"], "goTo." + n)
+                                                        for n in ("x", "y", "resolved", "stopping", "replaced", "kept"))
+_DEATHS, _LOST, _ENDED = (word(WORDS["goal_run"], "goalRun." + n) for n in ("deaths", "lost", "ended"))
+_LAST = word(WORDS["melee"], "select.last")                    # melee's word, which an attack keeps as its own
+assert _LAST == word(WORDS["attack"], "select.last"), "an attack keeps melee's word where melee keeps it"
 
 #: Where a goal's run's policy words begin in its region: after GoalRun's own.
 POLICY = len(WORDS["goal_run"])
@@ -110,7 +123,7 @@ def in_shot(w, v, self, i, ability, limit=None):
     in sight and not on the very pixel."""
     dx, dy = v.x[i] - v.x[self], v.y[i] - v.y[self]
     reach = shot_reach(w, ability, limit)
-    return (dx * dx + dy * dy <= reach * reach) & v.sees[self, i] & ((dx != 0) | (dy != 0))
+    return jmath.within(v.x[i], v.y[i], v.x[self], v.y[self], reach) & v.sees[self, i] & ((dx != 0) | (dy != 0))
 
 
 def _in_sweep(w, v, self, i, ability, ticks):
@@ -142,10 +155,9 @@ def casts_from(w, v, self, i, ability, kind):
     _, n, t = _ability(w, ability)
     strike = _melee_box(w, v, self, i, 0)
     shot = in_shot(w, v, self, i, ability)
-    dx = view.x_in(w, v, i, v.lag) - view.x_in(w, v, self, v.lag)
-    dy = view.y_in(w, v, i, v.lag) - view.y_in(w, v, self, v.lag)
     r = jnp.maximum(0, t["radius"][n].astype(I32) - w("Goals.MARGIN"))
-    area = dx * dx + dy * dy <= r * r
+    area = jmath.within(view.x_in(w, v, i, v.lag), view.y_in(w, v, i, v.lag),
+                        view.x_in(w, v, self, v.lag), view.y_in(w, v, self, v.lag), r)
     sweep = _in_sweep(w, v, self, i, ability, 0) | _in_sweep(w, v, self, i, ability, v.lag)
     return jnp.where(kind == w("Goals.STRIKE"), strike, jnp.where(kind == w("Goals.TARGETED"), shot,
                      jnp.where(kind == w("Goals.AREA"), area, (kind == w("Goals.SWEEP")) & sweep)))
@@ -197,14 +209,29 @@ def melee(w, d, v, self, i, rec, at):
     """Close with i and strike the moment the box would land (Policies.melee: select(inReach,
     strike, closeIn)): its one word the branch it took last."""
     reach = _melee_box(w, v, self, i, 0) | _melee_box(w, v, self, i, v.lag)
-    rec = rec.at[at].set(reach.astype(I32))
+    rec = rec.at[at + _LAST].set(reach.astype(I32))
     return jnp.where(reach, strike(w, v, self, i), close_in(w, d, v, self, i)), rec
 
 
 # --- the goals' parts ------------------------------------------------------------------------------
 
+#: within30's products stay within an int for a displacement between two points of a map (each part
+#: at most walk.STEP_MOST): 3 vv at most 6 STEP_MOST^2, and (4 / uu) dot^2 at most 4 STEP_MOST^2 for a
+#: direction of squared length 1, 2 (2 STEP_MOST)^2 for one of 2, the game's longs compared exactly.
+assert 6 * walk.STEP_MOST ** 2 < 2 ** 31 and 2 * (2 * walk.STEP_MOST) ** 2 < 2 ** 31, \
+    "within30's products would pass an int for a map's side"
+
+
 def within30(w, move, dx, dy):
-    """Whether a move's direction lies within 30 degrees of (dx, dy) (Goals.within30), in integers."""
+    """Whether a move's direction lies within 30 degrees of (dx, dy) (Goals.within30), in integers.
+
+    The game compares 4 dot^2 >= 3 uu vv in longs. A direction's squared length uu is 1 or 2 (the
+    directions' components are -1, 0 or 1, refused otherwise), so both sides are divided by it:
+    (4 / uu) dot^2 >= 3 vv, exact, and within an int for any displacement on a map (the assert above).
+    """
+    pairs = list(zip(w("Directions.DX"), w("Directions.DY")))
+    if any(abs(a) > 1 or abs(b) > 1 for a, b in pairs):
+        raise core.Refused("a direction of components past 1, %s: within30 divides by its squared length" % pairs)
     dxs, dys = jnp.asarray(w("Directions.DX"), I32), jnp.asarray(w("Directions.DY"), I32)
     first = w("Actions.MOVE_FIRST")
     is_move = (move >= first) & (move <= w("Actions.MOVE_LAST"))
@@ -212,7 +239,7 @@ def within30(w, move, dx, dy):
     ux, uy = jnp.where(is_move, dxs[k], 0), jnp.where(is_move, dys[k], 0)
     uu, vv = ux * ux + uy * uy, dx * dx + dy * dy
     dot = ux * dx + uy * dy
-    return (uu != 0) & (vv != 0) & (dot >= 0) & (4 * dot * dot >= 3 * uu * vv)
+    return (uu != 0) & (vv != 0) & (dot >= 0) & (jnp.where(uu == 1, 4, 2) * dot * dot >= 3 * vv)
 
 
 def _reaches(w, d, x, y, cx, cy, straight):
@@ -412,7 +439,7 @@ def begin(w, kind, x, y, rec, at):
     p = at + POLICY
     for k, value in ((_GO_X, x), (_GO_Y, y), (_RESOLVED, 0), (_STOPPING, 0), (_REPLACED, 0), (_KEPT, -1)):
         rec = rec.at[p + k].set(jnp.where(walks, jnp.asarray(value, I32), rec[p + k]))
-    return rec.at[p].set(jnp.where(attacks, -1, rec[p]))
+    return rec.at[p + _LAST].set(jnp.where(attacks, -1, rec[p + _LAST]))
 
 
 def targeted(w, kind):

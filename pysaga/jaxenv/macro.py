@@ -269,13 +269,10 @@ def landmark(o, od, state, self, l):
     if "spawn" in w.points:
         spawn = maps.points(w, d, "spawn")
         capture = maps.capture_points(w, d, spawn["present"].shape[0])["present"] != 0
-        if w.scenario["modeName"] in ("dm", "ma"):                           # Modes.everyPoint
-            starts = spawn["present"] != 0
-        else:
-            starts = (spawn["present"] != 0) & ~capture & (spawn["team"] > 0) & (spawn["team"] == team)
+        starts = (spawn["present"] != 0) & maps.starts_at(w, spawn["team"], capture, team)
         got = _nearest((spawn["x"], spawn["y"]), starts, x, y)
         out = tuple(jnp.where(l == _c(w, "START"), a, b) for a, b in zip(got, out))
-        if w.scenario["modeName"] == "dom":
+        if maps.mode_fact(w, "CAPTURES"):
             rows = _c(w, "CAPTURES")
             cap = maps.capture_points(w, d, max(rows, spawn["present"].shape[0]))
             rank = jnp.cumsum(cap["present"]) - 1

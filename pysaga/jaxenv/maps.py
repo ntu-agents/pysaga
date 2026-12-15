@@ -481,6 +481,24 @@ def _absent(rows, names):
     return {n: jnp.zeros((rows,), I32) for n in names}
 
 
+def mode_fact(w, name):
+    """A fact of the world's mode, EVERY_POINT (Modes.everyPoint) or CAPTURES (Modes.captures): the
+    game's own answer, which the export carries by mode number (constants.Modes), a static choice.
+    No part of the package states which mode has which."""
+    return bool(w("Modes." + name)[int(w.scenario["mode"])])
+
+
+def starts_at(w, point_team, capture, team):
+    """Whether a player of `team` may enter a round of the world's mode at a map's point of team
+    point_team (-1 for none), capture saying whether the map makes it a capture point
+    (Modes.startsAt): every point where every player uses every point (mode_fact EVERY_POINT), else
+    a spawn of its own team that is no capture point."""
+    shape = jnp.broadcast_shapes(jnp.shape(point_team), jnp.shape(capture), jnp.shape(team))
+    if mode_fact(w, "EVERY_POINT"):
+        return jnp.ones(shape, bool)
+    return jnp.broadcast_to(~capture & (point_team > 0) & (point_team == team), shape)
+
+
 def capture_points(w, d, rows):
     """Domination's capture points as the game counts them: the first `rows` spawn points (the state's
     capOwner length), each present where it is a capture point, its index the state's k

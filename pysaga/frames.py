@@ -281,6 +281,8 @@ class GameLook(object):
         self._schema = int(jp.JClass("saga.sim.GameState").SCHEMA)
         self._content = str(jp.JClass("saga.sim.Tsv").contentHash(jp.JClass("java.io.File")(str(self._jenv.gameDir()), "config/sim")))
         self._catalog = str(jp.JClass("saga.map.Maps").catalogHash(jp.JClass("java.io.File")(str(self._jenv.gameDir()))))
+        self._dynamics = int(jp.JClass("saga.sim.World").DYNAMICS)
+        self._bots = int(jp.JClass("saga.sim.rl.Bots").VERSION)
         self._version = bridge.build()
         if bridge.installed():
             from .fetch_client import client_jar
@@ -317,6 +319,18 @@ class GameLook(object):
     def close(self):
         """Ends the render child, if one stands."""
         self._end()
+
+    def film(self, text, start, stop, fps, **kw):
+        """A film of the one episode a replay file's text holds (Render.film's arguments): a child of
+        its own, since a child films or draws frames, never both (the standing one is ended first).
+        Read the answer's frames() whole, then close() this look."""
+        self._end()
+        self._child, self._key = self._start(text), None
+        try:
+            return self._child.film(start, stop, fps, **kw)
+        except BaseException:
+            self._end()
+            raise
 
     def _standing(self):
         """The child of the environment's text now: the standing one where its key is that text's,
@@ -367,7 +381,7 @@ class GameLook(object):
         os.close(log[0])
         cap = int(self._jenv.world().state().capacity)
         render = Render(cmd, cwd, log[1], self._schema, self._content, self._catalog, self._version, cap, text,
-                        hud=self.hud, view=self.view)
+                        hud=self.hud, view=self.view, dynamics=self._dynamics, bots=self._bots)
         if self._home is not None:
             with open(os.path.join(self._home, RENDERHOME), "a", encoding="utf-8", newline="\n") as f:
                 f.write("child %d\n" % render.child.pid)
@@ -404,9 +418,13 @@ class GameLook(object):
 
 
 class RenderRefused(RuntimeError):
-    """A render child's refusal, said in its own words; `status` is the child's exit status."""
+    """A render child's refusal, said in its own words; `status` is the child's exit status, and the
+    message says what it means (pysaga.render_status, the client's own table)."""
 
     def __init__(self, message, status=None):
+        from .render_status import STATUSES
+        if status is not None:
+            message = "%s (exit %d: %s)" % (message, status, STATUSES.get(status, "a status this pysaga does not know"))
         RuntimeError.__init__(self, message)
         self.status = status
 
@@ -415,20 +433,31 @@ class Render(object):
     """A render child of the game client (its render stream), spoken to as its parent: the
     one speaker of that stream in pysaga. Started by the one door for children (pysaga.children),
     every read bounded; the handshake sends what a frame depends on -- the state's schema, the game
-    content's hash and the map catalogue's -- and the child refuses a pair that does not fit, by name (RenderRefused,
-    with both remedies). Then the environment's text, then frame(request) per frame."""
+    content's hash and the map catalogue's, the simulation's dynamics and the built-in bots' version --
+    and the child refuses a pair that does not fit, by name (RenderRefused, with both remedies). Then
+    the environment's text, then frame(request) per frame, or film(...) once, the child's last."""
 
     #: The render stream's first words, the client's own.
-    MAGIC = "saga-render 3"
+    MAGIC = "saga-render 4"
+
+    #: A request's kind, its first byte: a frame, or a film.
+    ASK_FRAME, ASK_FILM = 0, 1
+
+    #: A film's records, each opened by its tag: a frame, the track, the end record.
+    REC_FRAME, REC_TRACK, REC_END, REC_CARD = 1, 2, 3, 4
+
+    #: Which card a card's record holds.
+    CARD_INTRO, CARD_END = 0, 1
 
     def __init__(self, cmd, cwd, log, schema, content, catalog, version, capacity, text, bound=None,
-                 hud=False, view=VIEW):
+                 hud=False, view=VIEW, dynamics=0, bots=0):
         from .children import BOUND, Child
         self.child = Child(cmd, cwd=cwd, log=log, bound=BOUND if bound is None else bound)
         self.version = version
         self.hud, self.view = bool(hud), (int(view[0]), int(view[1]))
         try:
-            self.child.write(_utf(self.MAGIC) + _pack(schema) + _utf(content) + _utf(catalog) + _utf(version)
+            self.child.write(_utf(self.MAGIC) + _pack(schema) + _utf(content) + _utf(catalog)
+                             + _pack(dynamics) + _pack(bots) + _utf(version)
                              + (b"\x01" if self.hud else b"\x00") + _pack(self.view[0]) + _pack(self.view[1]))
             # The child's first words, compared as they are read: a client with no render (one from
             # before it, fetched by --version) starts as a game and prints, and nothing it prints is
@@ -439,6 +468,7 @@ class Render(object):
                                     "(python -m pysaga.fetch_client)", self.child.close())
             self.magic = self.MAGIC
             self.schema, self.content, self.catalog = _int(self.child.read(4)), _text(self.child), _text(self.child)
+            self.dynamics, self.bots = _int(self.child.read(4)), _int(self.child.read(4))
             self.client, self.answer = _text(self.child), _text(self.child)
             if self.answer != "ok":
                 raise RenderRefused("the game's client %s refused this pysaga (%s): %s" % (self.client, version, self.answer),
@@ -453,7 +483,7 @@ class Render(object):
         where the viewed character was drawn in it, and layer the HUD's RGBA array of the view's size
         (height, width, 4) where the look asked the HUD, else None. A refusal is raised
         (RenderRefused) and ends the child."""
-        self.child.write(bytes(request))
+        self.child.write(bytes([self.ASK_FRAME]) + bytes(request))
         w = _int(self.child.read(4))
         if w < 0:
             why = _text(self.child)
@@ -466,9 +496,69 @@ class Render(object):
             layer = np.frombuffer(self.child.read(vw * vh * 4), dtype=np.uint8).reshape(vh, vw, 4)
         return img, x, y, layer
 
+    #: Whom a film follows: a learner by its number, or a slot.
+    FOLLOW_LEARNER, FOLLOW_SLOT = 0, 1
+
+    def film(self, start, stop, fps, learner=None, slot=None, names=True, sound=True, caption="", intro=False,
+             outro=False, card=(1920, 1080), scale=3, intro_logo=3, end_logo=2, words=""):
+        """A film of the episode the environment holds, the child's only request (a child that drew frames
+        refuses it): a learner followed by its number, or a slot (one of the two), decisions [start, stop),
+        fps frames a second, the caption drawn
+        into each frame, and the cards asked (intro, outro) drawn at the video's size `card`, a scene's
+        pixel `scale` pixels there, the logo at intro_logo and end_logo, the end card's words. Returns a Film, whose frames() yields each frame as
+        it is read (tick, x, y, an RGB array (height, width, 3)) and then reads the track and the end."""
+        if (learner is None) == (slot is None):
+            raise ValueError("a film follows a learner or a slot: name one")
+        by, who = (self.FOLLOW_LEARNER, learner) if slot is None else (self.FOLLOW_SLOT, slot)
+        self.child.write(bytes([self.ASK_FILM, by]) + _pack(who) + _pack(start) + _pack(stop) + _pack(fps)
+                         + (b"\x01" if names else b"\x00") + (b"\x01" if sound else b"\x00") + _utf(caption)
+                         + (b"\x01" if intro else b"\x00") + (b"\x01" if outro else b"\x00")
+                         + _pack(card[0]) + _pack(card[1]) + _pack(scale) + _pack(intro_logo) + _pack(end_logo) + _utf(words))
+        return Film(self)
+
     def close(self):
         """Ends the child (its input closed); returns its exit status."""
         return self.child.close()
+
+
+class Film(object):
+    """A film's answer, read as it comes: frames() yields (tick, x, y, rgb) for each frame the child
+    draws, holding none of them; the cards asked are read before the frames (cards: {CARD_INTRO or
+    CARD_END: an RGBA array (height, width, 4)}); once it ends, rate, track (float32 (samples, 2),
+    unscaled) and end (the child's end record: frames, samples, comparable, reached, slot, across) are set. A refusal is
+    raised (RenderRefused) and ends the child."""
+
+    def __init__(self, render):
+        self.render, self.rate, self.track, self.end, self.cards = render, None, None, None, {}
+
+    def _refused(self, tag):
+        if tag < 0:
+            why = _text(self.render.child)
+            raise RenderRefused("the game's client refused the film: " + why, self.render.child.close())
+        raise RenderRefused("the film's answer holds a record of tag %d" % tag, self.render.child.close())
+
+    def frames(self):
+        child = self.render.child
+        while True:
+            tag = _int(child.read(4))
+            if tag == Render.REC_FRAME:
+                tick = struct.unpack(">q", child.read(8))[0]
+                w, h, x, y = (_int(child.read(4)) for _ in range(4))
+                yield tick, x, y, np.frombuffer(child.read(w * h * 3), dtype=np.uint8).reshape(h, w, 3)
+            elif tag == Render.REC_CARD:
+                which, w, h = (_int(child.read(4)) for _ in range(3))
+                self.cards[which] = np.frombuffer(child.read(w * h * 4), dtype=np.uint8).reshape(h, w, 4)
+            elif tag == Render.REC_TRACK:
+                self.rate, n = _int(child.read(4)), _int(child.read(4))
+                self.track = np.frombuffer(child.read(n * 8), dtype="<f4").reshape(n, 2)
+            elif tag == Render.REC_END:
+                frames, samples = _int(child.read(4)), _int(child.read(4))
+                comparable, reached = child.read(1) != b"\x00", child.read(1) != b"\x00"
+                self.end = {"frames": frames, "samples": samples, "comparable": comparable, "reached": reached,
+                            "slot": _int(child.read(4)), "across": _text(child)}
+                return
+            else:
+                self._refused(tag)
 
 
 #: The mark of a render's home (saga.launch.Standalone's RENDERHOME): pysaga made it for one child.

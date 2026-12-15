@@ -36,6 +36,25 @@ DIRN = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 TYPES = {0: "warrior", 1: "magician"}
 
 
+def slot_row(st, s):
+    """What a replay shows of slot s in a state, the one writer of it: its place, health, life,
+    facing and whether a knockback carries it. The replay page draws these, and a film's scene is
+    fingerprinted by them (tools/film/film.py, plays), so the two cannot differ."""
+    return [int(st.pixelX(s)), int(st.pixelY(s)), int(st.health[s]), int(st.alive[s]), int(st.facing[s]),
+            int(st.kbRemaining[s] > 0)]
+
+
+def casts_row(st):
+    """The casts in flight in a state, in the pool's order: each active row's ability, caster and
+    projectile place. What a film's window was chosen for besides the places (its abilities), so a
+    change that moves a shot or the ability a bot starts moves a scene's fingerprint (film.plays)."""
+    out = []
+    for r in range(int(st.poolCapacity)):
+        if st.abActive[r] != 0:
+            out += [int(st.abNumber[r]), int(st.abSrc[r]), int(st.abPosX[r]), int(st.abPosY[r])]
+    return out
+
+
 def load(path):
     with open(path, encoding="utf-8") as f:
         r = json.load(f)
@@ -84,6 +103,35 @@ def options(path, episode=0):
     bots = (eps[int(episode)].get("scripted") if eps else None) or recorded.get("scripted") or {}
     out["scripted"] = {int(k): v for k, v in bots.items()} or None
     return out
+
+
+def replay_episode(env, parsed, sources, e, k, each=None):
+    """Episode k of a replay file played again on `env`, the one door every reader of an episode
+    takes (this page, pysaga.video): its map made from the file by the game's rule
+    (ReplaySources.mapOf) where the episode names one, reset from its seed and the placement it
+    began from, and its recorded actions stepped until it ends. each(actions) is called before
+    every step with the decision's actions, and once more at the end with None, the state then the
+    environment's (env._env.world().state()). Returns (ok, map_ok, hash): whether the map is the
+    one recorded and the recorded hash, where the file holds one, was reached."""
+    entry = e.get("map")
+    if entry is not None:
+        je = parsed.episodes.get(k)
+        env.set_map_source(str(sources.mapOf(je)), str(parsed.seedModeOf(je)))
+    env.reset(seed=int(e["seed"]), options={"placement": e.get("placement")})
+    jenv = env._env
+    map_ok = entry is None or str(jenv.mapSimHash()) == entry["sim_hash"]
+    done = False
+    for acts in e["actions"]:
+        if done:
+            break
+        if each is not None:
+            each(acts)
+        _, _, term, trunc, _ = env.step(acts)
+        done = term or trunc
+    if each is not None:
+        each(None)
+    h = int(jenv.hash())
+    return map_ok and (("hash" not in e) or int(e["hash"]) == h), map_ok, h
 
 
 def main():
@@ -175,21 +223,10 @@ def main():
         def snap(actions):
             row = [int(st.tick)]
             for s in range(n_slots):
-                row += [int(st.pixelX(s)), int(st.pixelY(s)), int(st.health[s]), int(st.alive[s]), int(st.facing[s]),
-                        int(st.kbRemaining[s] > 0)]
+                row += slot_row(st, s)
             row += [int(a) for a in actions] if actions is not None else [-1] * len(learners)
             return row
 
-        entry = e.get("map")
-        if entry is not None:
-            # Where the episode's map is made from, by the game's rule (ReplaySources.mapOf): its text
-            # where the file carries it, a generated map's source and seed mode otherwise
-            je = parsed.episodes.get(k)
-            env.set_map_source(str(sources.mapOf(je)), str(parsed.seedModeOf(je)))
-        # From the placement the episode began from, where the file records one (a bank's entry)
-        env.reset(seed=int(e["seed"]), options={"placement": e.get("placement")})
-        map_ok = entry is None or str(jenv.mapSimHash()) == entry["sim_hash"]
-        map_key = picture(jenv)
         def name(s):
             if int(st.kind[s]) != 0:
                 kind = jenv.world().npcKind(s)
@@ -197,20 +234,19 @@ def main():
             return ("%s, team %d" % (TYPES.get(int(st.type[s]), "?"), int(st.team[s]))
                     + ((" (" + scripted[s] + " bot)") if scripted and s in scripted else ""))
 
-        slots = [{"slot": s, "team": int(st.team[s]), "type": TYPES.get(int(st.type[s]), str(int(st.type[s]))),
-                  "name": name(s)}
-                 for s in range(n_slots)]
         frames = []
-        done = False
-        for acts in e["actions"]:
-            if done:
-                break
+        slots = []
+
+        def each(acts):
+            # The slots as the episode began, read at its first decision
+            if not slots:
+                slots.extend({"slot": s, "team": int(st.team[s]), "type": TYPES.get(int(st.type[s]), str(int(st.type[s]))),
+                              "name": name(s)} for s in range(n_slots))
             frames.append(snap(acts))
-            _, _, term, trunc, _ = env.step(acts)
-            done = term or trunc
-        frames.append(snap(None))
-        h = int(jenv.hash())
-        ok = map_ok and (("hash" not in e) or int(e["hash"]) == h)
+
+        # The episode played again by the one door (replay_episode), a row kept at each decision
+        ok, map_ok, h = replay_episode(env, parsed, sources, e, k, each)
+        map_key = picture(jenv)
         if not ok:
             mismatch += 1
         w = int(jenv.winner())

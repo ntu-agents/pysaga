@@ -123,7 +123,7 @@ def hold_point(w, d, v, self, px, py, tolerance, none=False):
     A stop too where `none` says there is no point (flagRunner's null). The action, and which of the
     three it was in capture's names (stop, done, walk)."""
     dx, dy = px - v.x[self], py - v.y[self]
-    there = dx * dx + dy * dy <= tolerance * tolerance
+    there = jmath.within(px, py, v.x[self], v.y[self], tolerance)
     arrived = (jnp.abs(dx) <= tolerance) & (jnp.abs(dy) <= tolerance)
     a = walk.walk(w, d, v.x[self], v.y[self], px, py, v.walk_px[self])
     branch = _branch("capture", [(none | there, "stop"), (arrived, "done")], "walk")
@@ -150,6 +150,11 @@ def capture(w, d, v, self, rec, name):
     return a, rec, held
 
 
+#: defend's words: its select's last branch, then melee's (Claims numbers the name claimed again)
+DEFEND = ("select.last", "select.last.1")
+_DEFEND_LAST, _DEFEND_MELEE = goals.word(DEFEND, "select.last"), goals.word(DEFEND, "select.last.1")
+
+
 def defend(w, d, v, self, rec, name):
     """defend: fights the nearest enemy within DEFEND_ENGAGE, else holds the capture point
     (Policies.defendPoint: select(within, melee, holdPoint)). Its words: the select's last branch,
@@ -158,8 +163,8 @@ def defend(w, d, v, self, rec, name):
     px, py = capture_point(w, d)
     i = view.nearest_enemy(v, self)
     near = (i >= 0) & (view.distance(v, self, jnp.maximum(i, 0)) <= w("Bots.DEFEND_ENGAGE"))
-    rec = rec.at[0].set(near.astype(I32))
-    fought, after = goals.melee(w, d, v, self, i, rec, 1)
+    rec = rec.at[_DEFEND_LAST].set(near.astype(I32))
+    fought, after = goals.melee(w, d, v, self, i, rec, _DEFEND_MELEE)
     held, how = hold_point(w, d, v, self, px, py, w("Bots.CAPTURE_STOP"))
     # hold_point's ways, one past defend's own first (BRANCHES)
     branch = jnp.where(near, BRANCHES["defend"].index("fight"), how + 1).astype(I32)
@@ -193,7 +198,8 @@ def flag(w, d, v, self, rec, name):
 
 #: A fighter's own words (Policies.Fighter), before its melee's.
 FIGHTER = ("fighter.returning", "fighter.following", "fighter.mode", "fighter.roomDir")
-_RETURNING, _FOLLOWING, _MODE, _ROOM = range(len(FIGHTER))
+_RETURNING, _FOLLOWING, _MODE, _ROOM = (goals.word(FIGHTER, "fighter." + n) for n in ("returning", "following", "mode", "roomDir"))
+_FIGHTER_MELEE = goals.word(FIGHTER + goals.WORDS["melee"], "select.last")      # melee's words after the fighter's
 _FOLLOW, _FIGHT, _RETURN = 0, 1, 2
 
 
@@ -283,7 +289,7 @@ def fighter(w, d, v, self, rec, m, by_master, leash, enemy_of, form):
     enemy = enemy_of(w, d, v, self, ax, ay)
     fights = ~returning & (enemy >= 0)
     safe = walk.walk_safe(w, d, sx, sy, ax, ay, v.walk_px[self])
-    struck, fought = goals.melee(w, d, v, self, enemy, rec, len(FIGHTER))
+    struck, fought = goals.melee(w, d, v, self, enemy, rec, _FIGHTER_MELEE)
     struck = jnp.where(struck == w("Policy.DONE"), w("Actions.NOOP"), struck)
     # Idle: following by two distances, then the crowd
     follows = (following & (dd > p("GUARDFOLLOW") ** 2)) | (dd > p("GUARDNEAR") ** 2)
@@ -322,6 +328,7 @@ def attack(w, d, v, self, rec, name):
 
 #: skillup's own words (Policies.SkillUp), before the inner bot's.
 SKILLUP = ("skillup.health", "skillup.stat", "skillup.spent", "skillup.spentAt")
+_HEALTH, _STAT, _SPENT, _SPENT_AT = (goals.word(SKILLUP, "skillup." + n) for n in ("health", "stat", "spent", "spentAt"))
 
 
 def _inner(name):
@@ -337,7 +344,7 @@ def skillup(w, d, v, self, rec, name):
     n = len(SKILLUP)
     inner = _inner(name)
     a, inner_rec, _ = PARTS[core.bot_form(inner)](w, d, v, self, rec[n:], inner)
-    health, stat, spent, spent_at = rec[0], rec[1], rec[2], rec[3]
+    health, stat, spent, spent_at = rec[_HEALTH], rec[_STAT], rec[_SPENT], rec[_SPENT_AT]
     landed = (spent == 0) | (v.tick > spent_at + v.lag)
     goes = landed & (v.skill_points[self] > 0) & v.alive[self]
     on_health = health <= stat
@@ -345,7 +352,7 @@ def skillup(w, d, v, self, rec, name):
     # first as the order block finds it (step.economy_first)
     first = step.economy_first(w, step.action_targets(w)) + w("Actions.ECON_SPEND")
     spend = first + jnp.where(on_health, 0, 1)
-    paid = rec.at[0].add(on_health.astype(I32)).at[1].add((~on_health).astype(I32)).at[2].set(1).at[3].set(v.tick)
+    paid = rec.at[_HEALTH].add(on_health.astype(I32)).at[_STAT].add((~on_health).astype(I32)).at[_SPENT].set(1).at[_SPENT_AT].set(v.tick)
     waits = ~landed & (v.skill_points[self] > 0) & v.alive[self]
     branch = _branch("skillup:", [(goes & on_health, "spend health"), (goes, "spend stat"), (waits, "waits to land")], "inner")
     return jnp.where(goes, spend, a).astype(I32), jnp.where(goes, paid, rec.at[n:].set(inner_rec)), branch
@@ -361,7 +368,7 @@ PARTS = {"melee": melee, "hold": hold, "chase": chase, "flee": flee, "kite": kit
 #: (words) with the export's layout for the slot before it reads the record by offset.
 WORDS = {"melee": goals.WORDS["melee"], "hold": (), "chase": (), "flee": (),
          "kite": goals.WORDS["attack"], "kite:": goals.WORDS["attack"],
-         "capture": (), "defend": ("select.last", "select.last.1"), "flag": (),
+         "capture": (), "defend": DEFEND, "flag": (),
          "guard:": FIGHTER + goals.WORDS["melee"], "attack:": FIGHTER + goals.WORDS["melee"],
          "skillup:": SKILLUP}
 

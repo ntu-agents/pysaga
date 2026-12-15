@@ -31,7 +31,7 @@ from jumanji.types import StepType, TimeStep, restart
 
 from mava.types import Observation, ObservationGlobalState
 
-from . import env, jmath
+from . import env
 from .core import Refused
 from .libraries import split, words
 
@@ -46,14 +46,13 @@ class SagaState:
 
 
 def time_limit(s, d):
-    """The most decisions an episode lasts: the cutoff's or the round's clock in decisions, the
-    nearer; Mava's evaluator steps this many and one more. A scenario with neither is refused."""
-    scenario = d["world"]["scenario"]
-    ticks = [t for t in (int(scenario["cutoffTicks"]), int(scenario["roundTicks"])) if t > 0]
-    if not ticks:
+    """The most decisions an episode lasts, as the game counts them (the scenario's episodeLimit: the
+    cutoff's or the round's clock in decisions, the nearer, each a whole number of decisions); Mava's
+    evaluator steps this many and one more. A scenario with neither is refused."""
+    limit = int(d["world"]["scenario"]["episodeLimit"])
+    if limit <= 0:
         raise Refused("the scenario has no cutoff and no round clock: Mava needs a time limit")
-    fs = s.world.scenario["frameSkip"]
-    return int(jmath.div(min(ticks) + fs - 1, fs))                             # rounded up
+    return limit
 
 
 class SagaMava:

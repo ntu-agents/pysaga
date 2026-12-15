@@ -3,6 +3,41 @@
 What changed in each version of pySaga, newest first. A version's number is the game's
 it simulates.
 
+## 0.3.2505 (2026-12-15)
+
+### Added
+
+- Videos of agents from replay files (`pysaga.video`, `python -m pysaga.video`): clips of episodes
+  from the Java or the JAX environment, each following a learner over a window given in seconds or
+  chosen as the most eventful (`auto`), in the game's own graphics and with its sound effects,
+  crossfaded, with an intro and an end card, encoded as MP4. ffmpeg comes with the `video` extra
+  (`pip install "pysaga[video]"`). A replay that does not reach its recorded hash is refused, unless
+  only the layout of the game's state changed since, which is said.
+
+### Changed
+
+- A replay file records the state's schema (format version 8). When a replay does not reach its
+  recorded hash, `python -m pysaga.replay` and the client name a schema that differs: a field added
+  to the state moves the hash even where the play is the same.
+
+### Compatibility
+
+The replay format moved. A client of an earlier release refuses a replay file this pySaga writes,
+so pySaga and the client of one release go together, as always. A video needs the client of this release too:
+an earlier client cannot film, and says so.
+
+| | 0.3.2505 | 0.3.2432 |
+| --- | --- | --- |
+| Rules | 9 | 9 |
+| State schema | 4 | 4 |
+| Action space | 1 | 1 |
+| Observation layout | 8edaf1354cb4 | 8edaf1354cb4 |
+| Observation function | 4 | 4 |
+| Content tables | 7712db7920dc | 7712db7920dc |
+| Built-in bots | 2 | 2 |
+
+Its simulation is the game's 0.3.2505.
+
 ## 0.3.2432 (2026-12-13)
 
 ### Added

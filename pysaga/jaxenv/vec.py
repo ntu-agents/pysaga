@@ -190,8 +190,6 @@ class VecSagaJax(object):
         learners = np.asarray(self._s.learners)
         n, a = self.n_envs, self.n_agents
         self._rows = self._handed(back)
-        self._ended = np.zeros(n, dtype=bool)
-        self._flags = (np.zeros(n, dtype=bool), np.zeros(n, dtype=bool))
         self._figures = {"kills": st["kills"][:, learners], "deaths": st["deaths"][:, learners],
                          "damage": st["dmgDealtTotal"][:, learners], "team": st["team"][:, learners],
                          "type": st["type"][:, learners], "decisions": np.zeros(n, dtype=np.int64),
@@ -238,24 +236,16 @@ class VecSagaJax(object):
         return back
 
     def _kept(self, rows, back):
-        """A step's rows, flags and figures kept: a world that ended before this step is left as it
-        was. (rewards, terminated, truncated)"""
-        waiting = self._ended                                   # ended before this step: left as they were
-        keep = lambda old, new: np.where(waiting.reshape((-1,) + (1,) * (new.ndim - 1)), old, new)
-        # Where no world waits (every step of a batch until its first end), the rows, the flags and
-        # the rewards are this step's as handed: a merge with the old would copy every row for nothing
-        # (_out copies what is handed out, and the rewards are copied here, a fresh array as before)
-        mine = keep if waiting.any() else (lambda old, new: new)
-        self._rows = tuple(mine(o, r) for o, r in zip(self._rows, rows))
-        rewards = np.where(waiting[:, None], np.float32(0), np.asarray(back["reward"], dtype=np.float32)) \
-            if waiting.any() else np.array(back["reward"], dtype=np.float32)
-        terminated = mine(self._flags[0], np.asarray(back["terminated"], dtype=bool))
-        truncated = mine(self._flags[1], np.asarray(back["truncated"], dtype=bool))
-        self._flags = (terminated, truncated)
+        """A step's rows, flags and figures kept as the device handed them. (rewards, terminated,
+        truncated). A world that ended before this step is left as it was by the device's door
+        (env.decision_unreset: its state, what it hands and its flags as at its end, its reward
+        zero; door_test holds it), so the host keeps no rule of its own for it."""
+        self._rows = rows
+        rewards = np.array(back["reward"], dtype=np.float32)
+        terminated = np.asarray(back["terminated"], dtype=bool)
+        truncated = np.asarray(back["truncated"], dtype=bool)
         ended = dict(back["ended"], winner=back["winner"])
-        self._figures = {k: keep(self._figures[k], np.asarray(v)) for k, v in ended.items()}   # their types kept
-        if not self.auto_reset:
-            self._ended = waiting | terminated | truncated
+        self._figures = {k: np.asarray(v) for k, v in ended.items()}
         self._decided[:] = True
         return rewards, terminated, truncated
 

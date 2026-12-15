@@ -202,6 +202,64 @@ with `saga-online.jar` of the same version, from the game's
 folder); `0` is the episode, on whatever map it played. Space pauses, and the replay box's arrows step through decisions, change the episode
 (among those played on the same map) and change which player the view follows.
 
+### A video of your episodes
+
+pySaga makes MP4 videos of your agents from replay files, in the game's own graphics and with its
+sounds, for a talk or a paper's supplementary material. It needs the game's client, which pySaga
+fetches once, and ffmpeg, which the `video` extra installs:
+
+```
+pip install "pysaga-<version>-py3-none-any.whl[video]"
+python -m pysaga.fetch_client
+```
+
+A video is one or more clips. Each clip is one episode of a replay file, from the Java or the JAX
+environment, following one learner, over a window you give in seconds of play (`start`, `end`)
+or one pySaga chooses (`auto`, the length to choose): the most eventful seconds near the learner,
+where health is lost and abilities are cast, never one in which it dies or respawns.
+
+```python
+from pysaga import video
+
+video.make([
+    video.Clip("saga_replay.json", episode=0, follow=0, start=12.0, end=20.0, caption="IPPO vs the kite bot"),
+    video.Clip("saga_replay.json", episode=4, follow=1, auto=8.0),
+], out="ippo.mp4", size=(1280, 720))
+```
+
+or, with the clips in a file:
+
+```
+python -m pysaga.video clips.json -o ippo.mp4
+```
+
+where `clips.json` is a list of clips (`[{"replay": "saga_replay.json", "episode": 0, "follow": 0,
+"start": 12.0, "end": 20.0}, ...]`, a replay's path taken from the file's folder), or an object with
+that list as `"clips"` and the options below.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `size` | `(1280, 720)` | The video's width and height. The game draws a round at 900 x 600 pixels; the video shows the part of it around the learner that the size holds at the least whole scale (1280 x 720 shows 640 x 360 of it, each pixel twice), so pixels stay sharp. A size that is not a whole scale of such a part is made a little smaller, and said. `--size 1280x720` on the command line. |
+| `fps` | `30` | Frames a second. |
+| `sound` | on | The game's sound effects, as the game played them. `--no-sound` |
+| `intro` | on | The game's logo over the first second, fading out. `--no-intro` |
+| `end` | on | An end card after the last clip, with `words` on it. `--no-end` |
+| `words` | `"Saga-Online.app"` | The end card's words. |
+| `names` | off | The characters' names over their heads. `--names` |
+| `fade` | `0.6` | The crossfade between clips, in seconds; `0` cuts. |
+| `limit` | `600` | The longest video made, in seconds; `None` (`--no-limit`) for no bound. |
+| `client` | the fetched one | The game's client jar to film with. |
+
+A clip's options: `replay`, `episode` (0 first), `follow` (the learner's number, 0 first),
+`start` and `end` or `auto` (seconds), and `caption`, a line drawn into the clip.
+
+pySaga first plays every episode again and refuses one that does not reach the end state it
+recorded, as `pysaga.replay` does: a replay made with another version of the game plays a
+different game. Where only the layout of the game's state has changed since, which changes the end
+state's number and not the play, the video is made and says so. Fetch the client of that version (`python -m pysaga.fetch_client --version
+0.3.N`), or record the episodes again. The episodes are filmed without a screen, faster than they
+played, and the same files and options make the same video on the same machine.
+
 ## 8. Play against a policy in the game
 
 A policy plays in a real round as a bot, through a client of its own, on any game

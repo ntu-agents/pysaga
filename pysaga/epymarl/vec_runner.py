@@ -101,7 +101,8 @@ class VecRunner:
         if hasattr(self.env, "advance"):
             source = self.env.advance(self.t_env)
             if source != getattr(self, "_map_source", None):
-                self.logger.console_logger.info("Map: %s from t_env %d" % (source, self.t_env))
+                from pysaga.env import _said
+                self.logger.console_logger.info("Map: %s from t_env %d" % (_said(source), self.t_env))
                 self._map_source = source
         obs, state, avail = self.env.reset()
         self._update({"state": state, "avail_actions": avail, "obs": obs}, ts=0)
