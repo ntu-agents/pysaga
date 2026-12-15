@@ -525,7 +525,7 @@ does not perceive is set to zero and flagged as unknown, never removed. So the n
 input size does not depend on the mode, and a policy cannot tell which mode it is in from
 the length of its input. With *C* characters and a terrain radius *r*, the length is
 
-> **197 + 74 x (C - 1) + 2 x (2r + 1)<sup>2</sup> + 1**
+> **215 + 74 x (C - 1) + 2 x (2r + 1)<sup>2</sup> + 1**
 
 where the last number is the clock. That is 388 in a duel (with the default radius 3), 536 in
 a 2v2 and 832 in a 4v4.
