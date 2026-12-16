@@ -6,7 +6,7 @@ import os
 #: What a clip of a video file (python -m pysaga.video clips.json) may name.
 CLIP_KEYS = ("replay", "episode", "follow", "start", "end", "auto", "caption")
 #: What a video file may name beside its clips: make()'s options.
-VIDEO_KEYS = ("clips", "size", "fps", "sound", "intro", "end", "names", "fade", "words", "limit")
+VIDEO_KEYS = ("clips", "size", "fps", "sound", "intro", "end", "names", "fade", "limit", "crf")
 
 
 class Clip(object):

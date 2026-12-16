@@ -38,8 +38,7 @@ TYPES = {0: "warrior", 1: "magician"}
 
 def slot_row(st, s):
     """What a replay shows of slot s in a state, the one writer of it: its place, health, life,
-    facing and whether a knockback carries it. The replay page draws these, and a film's scene is
-    fingerprinted by them (tools/film/film.py, plays), so the two cannot differ."""
+    facing and whether a knockback carries it. The replay page draws these from this one writer."""
     return [int(st.pixelX(s)), int(st.pixelY(s)), int(st.health[s]), int(st.alive[s]), int(st.facing[s]),
             int(st.kbRemaining[s] > 0)]
 

@@ -498,14 +498,18 @@ class Render(object):
 
     #: Whom a film follows: a learner by its number, or a slot.
     FOLLOW_LEARNER, FOLLOW_SLOT = 0, 1
+    #: The end card's words: the game's address, under its logo and beside its marks, so a video never
+    #: ends on the game's card over words the game did not write. Fixed (the user, 2026-12-16).
+    END_WORDS = "Saga-Online.app"
 
     def film(self, start, stop, fps, learner=None, slot=None, names=True, sound=True, caption="", intro=False,
-             outro=False, card=(1920, 1080), scale=3, intro_logo=3, end_logo=2, words=""):
+             outro=False, card=(1920, 1080), scale=3, intro_logo=3, end_logo=2):
         """A film of the episode the environment holds, the child's only request (a child that drew frames
         refuses it): a learner followed by its number, or a slot (one of the two), decisions [start, stop),
         fps frames a second, the caption drawn
         into each frame, and the cards asked (intro, outro) drawn at the video's size `card`, a scene's
-        pixel `scale` pixels there, the logo at intro_logo and end_logo, the end card's words. Returns a Film, whose frames() yields each frame as
+        pixel `scale` pixels there, the logo at intro_logo and end_logo, the end card's words the game's
+        address (END_WORDS), never another's. Returns a Film, whose frames() yields each frame as
         it is read (tick, x, y, an RGB array (height, width, 3)) and then reads the track and the end."""
         if (learner is None) == (slot is None):
             raise ValueError("a film follows a learner or a slot: name one")
@@ -513,7 +517,7 @@ class Render(object):
         self.child.write(bytes([self.ASK_FILM, by]) + _pack(who) + _pack(start) + _pack(stop) + _pack(fps)
                          + (b"\x01" if names else b"\x00") + (b"\x01" if sound else b"\x00") + _utf(caption)
                          + (b"\x01" if intro else b"\x00") + (b"\x01" if outro else b"\x00")
-                         + _pack(card[0]) + _pack(card[1]) + _pack(scale) + _pack(intro_logo) + _pack(end_logo) + _utf(words))
+                         + _pack(card[0]) + _pack(card[1]) + _pack(scale) + _pack(intro_logo) + _pack(end_logo) + _utf(self.END_WORDS))
         return Film(self)
 
     def close(self):

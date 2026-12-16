@@ -3,6 +3,32 @@
 What changed in each version of pySaga, newest first. A version's number is the game's
 it simulates.
 
+## 0.3.2513 (2026-12-16)
+
+### Added
+
+- `crf`, a video's picture quality (`--crf`); videos are about a third smaller by default.
+
+### Changed
+
+- A video's `auto` window prefers characters standing apart over ones on top of each other, counts
+  what happens in the middle of the picture, keeps away from the map's edges where it can, and two
+  clips of one episode never show the same moment.
+
+### Compatibility
+
+| | 0.3.2513 | 0.3.2505 |
+| --- | --- | --- |
+| Rules | 9 | 9 |
+| State schema | 4 | 4 |
+| Action space | 1 | 1 |
+| Observation layout | 8edaf1354cb4 | 8edaf1354cb4 |
+| Observation function | 4 | 4 |
+| Content tables | 7712db7920dc | 7712db7920dc |
+| Built-in bots | 2 | 2 |
+
+Its simulation is the game's 0.3.2513.
+
 ## 0.3.2505 (2026-12-15)
 
 ### Added

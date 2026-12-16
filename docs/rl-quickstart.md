@@ -216,7 +216,10 @@ python -m pysaga.fetch_client
 A video is one or more clips. Each clip is one episode of a replay file, from the Java or the JAX
 environment, following one learner, over a window you give in seconds of play (`start`, `end`)
 or one pySaga chooses (`auto`, the length to choose): the most eventful seconds near the learner,
-where health is lost and abilities are cast, never one in which it dies or respawns.
+where health is lost, different abilities are cast and the characters stand apart rather than on
+top of each other, never one in which it dies or respawns. A window away from the map's edges is
+preferred, since there the view stops following and the fight runs off its side; a learner that
+never leaves an edge is filmed there, and said. Two clips of one episode never show the same moment.
 
 ```python
 from pysaga import video
@@ -243,11 +246,11 @@ that list as `"clips"` and the options below.
 | `fps` | `30` | Frames a second. |
 | `sound` | on | The game's sound effects, as the game played them. `--no-sound` |
 | `intro` | on | The game's logo over the first second, fading out. `--no-intro` |
-| `end` | on | An end card after the last clip, with `words` on it. `--no-end` |
-| `words` | `"Saga-Online.app"` | The end card's words. |
+| `end` | on | An end card after the last clip, with the game's address on it. `--no-end` |
 | `names` | off | The characters' names over their heads. `--names` |
 | `fade` | `0.6` | The crossfade between clips, in seconds; `0` cuts. |
 | `limit` | `600` | The longest video made, in seconds; `None` (`--no-limit`) for no bound. |
+| `crf` | `23` | The picture's quality, 0 to 51: lower is better and larger. `18` looks the same as the game at about one and a half times the size; `28` about two thirds of the default's. `--crf 28` |
 | `client` | the fetched one | The game's client jar to film with. |
 
 A clip's options: `replay`, `episode` (0 first), `follow` (the learner's number, 0 first),

@@ -32,12 +32,12 @@ from . import compose, finder, mp4
 
 __all__ = ["Clip", "make", "read"]
 
-#: The end card's words where none are given.
-WORDS = "Saga-Online.app"
 #: How long the intro's logo is held over the opening, then fades out, and how long the end card shows, in seconds.
 INTRO_HOLD, INTRO_FADE, END_SECONDS = 1.0, 0.5, 4.0
 #: The longest video made unless limit=None is given, in seconds.
 LIMIT = 600.0
+#: The picture's quality unless crf is given: x264's own default.
+CRF = 23
 
 
 def _one_episode(path, episode):
@@ -52,7 +52,7 @@ def _one_episode(path, episode):
 
 
 def make(clips, out, size=(1280, 720), fps=30, sound=True, intro=True, end=True, names=False, fade=0.6,
-         words=WORDS, limit=LIMIT, client=None, say=print):
+         limit=LIMIT, crf=CRF, client=None, say=print):
     """The video `out` (an MP4) of the clips, in order.
 
     size   the video's (width, height): the cut of the game's 900 x 600 round it shows is size divided
@@ -61,10 +61,13 @@ def make(clips, out, size=(1280, 720), fps=30, sound=True, intro=True, end=True,
     fps    frames a second
     sound  the game's sound effects, as the game played them
     intro  the game's logo over the first second, fading out
-    end    the end card after the last clip, with `words` on it
+    end    the end card after the last clip, with the game's address on it
     names  the characters' names over their heads
     fade   the crossfade between clips, in seconds (0: a cut)
     limit  the longest video made, in seconds; None for no bound
+    crf    the picture's quality, x264's constant rate factor, 0 to 51: lower is better and larger
+           (18 looks the same as the game; 23, the default, about two thirds of its size; 28 about
+           half again)
     client the game's client jar to film with (installed: the one python -m pysaga.fetch_client fetched)
 
     Returns a dict: the path, the size, frames, seconds, and each clip's episode, follower and window
@@ -87,8 +90,12 @@ def make(clips, out, size=(1280, 720), fps=30, sound=True, intro=True, end=True,
     if limit is not None and seconds > limit:
         raise ValueError("a video of %.0f s, longer than limit=%.0f s: give a larger limit, or limit=None" % (seconds, limit))
     fade_frames = int(round(fade * fps))
+    if isinstance(crf, bool) or not isinstance(crf, int) or not 0 <= crf <= 51:
+        raise ValueError("crf=%r is no quality: a whole number from 0 (best, largest) to 51" % (crf,))
 
-    # Each episode played again first: its hash, its follower's slot and, for auto, its rows
+    # Each episode played again first: its hash, its follower's slot and, for auto, its rows. A clip of
+    # given seconds takes its window here; an auto clip chooses after them all (below), so that two
+    # clips of one episode never show the same moment
     plans = []
     for c in clips:
         if not os.path.isfile(c.replay):
@@ -104,28 +111,41 @@ def make(clips, out, size=(1280, 720), fps=30, sound=True, intro=True, end=True,
                                    % (c.replay, c.episode, (": " + played.across) if played.across else ""))
             note = "the recorded hash could not confirm the play: " + played.across
         last = len(played.rows) - 1
-        if c.auto is not None:
-            window = finder.best(played, c.auto, cut_size)
-            if window is None:
-                raise RuntimeError("%s, episode %d: no window of %s s holds learner %d present and standing throughout"
-                                   % (c.replay, c.episode, c.auto, c.follow))
-        else:
+        window = None
+        if c.auto is None:
             window = (int(round(c.start / played.decision_s)), int(round(c.end / played.decision_s)))
             if window[1] > last:
                 raise ValueError("%s, episode %d lasts %.1f s; a clip to %.1f s is past its end"
                                  % (c.replay, c.episode, last * played.decision_s, c.end))
+        # The environment is closed once the episode is played again; the film's own is made at its turn
+        env.close()
+        plans.append([c, window, note, played])
+    for p in plans:
+        c, played = p[0], p[3]
+        if c.auto is not None:
+            same = (os.path.abspath(c.replay), c.episode)
+            taken = [q[1] for q in plans if q[1] is not None and (os.path.abspath(q[0].replay), q[0].episode) == same]
+            p[1] = finder.best(played, c.auto, cut_size, taken)
+            if p[1] is None:
+                # A learner that keeps near a map's edge is filmed there rather than not at all, and said
+                p[1] = finder.best(played, c.auto, cut_size, taken, keep_edge=False)
+                if p[1] is not None:
+                    edge = "no window keeps learner %d from the map's edge; chosen near it" % c.follow
+                    p[2] = edge if p[2] is None else p[2] + "; " + edge
+            if p[1] is None:
+                raise RuntimeError("%s, episode %d: no window of %s s holds learner %d present and standing throughout%s"
+                                   % (c.replay, c.episode, c.auto, c.follow,
+                                      ", apart from the episode's other clips" if taken else ""))
         # A clip as long as two crossfades or shorter cannot be faded into and out of: refused before any film
-        frames = int(round((window[1] - window[0]) * played.decision_s * fps))
+        frames = int(round((p[1][1] - p[1][0]) * played.decision_s * fps))
         if (len(clips) > 1 or end) and frames <= 2 * fade_frames:
             raise ValueError("%s, episode %d: a clip of %d frames is too short for crossfades of %d (fade=%s s)"
                              % (c.replay, c.episode, frames, fade_frames, fade))
-        # The environment is closed once the episode is played again; the film's own is made at its turn
-        env.close()
-        plans.append((c, window, note))
+    plans = [(c, window, note) for c, window, note, _ in plans]
 
     # The work folder beside the video, so the last move is on one file system wherever /tmp is
     work = tempfile.mkdtemp(prefix=".pysaga-video-", dir=os.path.dirname(os.path.abspath(out)))
-    picture = mp4.Pictures(os.path.join(work, "picture.mp4"), out_size, fps)
+    picture = mp4.Pictures(os.path.join(work, "picture.mp4"), out_size, fps, crf)
     composer = compose.Composer(picture.write, fade_frames)
     tracks, rate, done = [], None, []
     end_card = None
@@ -137,7 +157,7 @@ def make(clips, out, size=(1280, 720), fps=30, sound=True, intro=True, end=True,
             try:
                 film = look.film(_one_episode(c.replay, c.episode), a, b, fps, learner=c.follow, names=names, sound=sound,
                                  caption=c.caption, intro=intro and first, outro=end and final, card=out_size, scale=scale,
-                                 intro_logo=scale, end_logo=scale, words=words)
+                                 intro_logo=scale, end_logo=scale)
                 composer.piece()
                 for tick, x, y, img in film.frames():
                     if first and intro and composer.card is None:

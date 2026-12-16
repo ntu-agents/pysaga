@@ -1,4 +1,4 @@
-"""python -m pysaga.video clips.json -o video.mp4 [--size 1280x720] [--fps 30] [--no-sound] [--no-intro] [--no-end] [--names]
+"""python -m pysaga.video clips.json -o video.mp4 [--size 1280x720] [--fps 30] [--crf 23] [--no-sound] [--no-intro] [--no-end] [--names]
 
 clips.json is a list of clips, or an object with a list "clips" and make()'s options; each clip names
 its replay (found beside the file where the path is not absolute), and its episode, follow, start
@@ -17,6 +17,7 @@ def main(argv=None):
     ap.add_argument("-o", "--out", required=True, help="the MP4 to write")
     ap.add_argument("--size", help="WIDTHxHEIGHT (1280x720 unless the file names one)")
     ap.add_argument("--fps", type=int)
+    ap.add_argument("--crf", type=int, help="the picture's quality, 0 to 51: lower is better and larger (23 unless the file names one)")
     for name in ("sound", "intro", "end", "names"):
         ap.add_argument("--" + name, dest=name, action="store_true", default=None)
         ap.add_argument("--no-" + name, dest=name, action="store_false")
@@ -24,7 +25,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         clips, options = read(args.clips)
-        for name in ("size", "fps", "sound", "intro", "end", "names"):
+        for name in ("size", "fps", "crf", "sound", "intro", "end", "names"):
             if getattr(args, name) is not None:
                 options[name] = getattr(args, name)
         if args.no_limit:
