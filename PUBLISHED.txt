@@ -5,7 +5,8 @@ build: 9a5d1e9a-20261216090235
 version: 0.3.2513
 demo state hash: -7711394776775659998
 compatibility: dynamics=9 schema=4 actions=1 layout=8edaf1354cb4 observation=4 content=7712db7920dc bots=2
-date: 2026-12-16 09:08
+docs: 77ed6623
+date: 2026-12-16 14:21
 
 published paths:
   .github/workflows/wheel.yml

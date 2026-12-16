@@ -30,6 +30,8 @@ pip install pysaga-<version>-py3-none-any.whl
 python -m pysaga.demo
 ```
 
+To hear of new releases, open the [pySaga repository](https://github.com/ntu-agents/pysaga) on GitHub and choose Watch, then Custom, then Releases.
+
 The demo plays an episode with random actions, rewinds it, and prints the build and an
 episode's state hash -- the same number on every computer running that build. The package
 uses the Java that `JAVA_HOME` names, else the newest one macOS knows of, else the `java` on

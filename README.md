@@ -45,6 +45,8 @@ pip install pysaga-<version>-py3-none-any.whl
 python -m pysaga.demo
 ```
 
+To hear of new releases, open the [pySaga repository](https://github.com/ntu-agents/pysaga) on GitHub and choose Watch, then Custom, then Releases.
+
 The demo plays one episode with random actions, checks that a saved state restores
 exactly, and prints a state hash that is the same on every machine running the same
 build.
