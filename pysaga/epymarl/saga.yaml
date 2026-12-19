@@ -57,12 +57,17 @@ env_args:
   # weapon: n}}, either key optional (pysaga's SagaEnv says what each means). Given in
   # this file only: on the command line it would be a string, which is refused.
   loadout: null
+  # Slots' classes in place of the mode's, {slot: warrior | magician}: in this file
+  # only, as the loadout.
+  classes: null
   # The game mode and, for the team modes, the players a side: duel (1v1 deathmatch),
   # tdm or dom. Every option here must be present for sacred to accept an override
   # of it on the command line ("with env_args.mode=tdm"): a key the yaml lacks is
   # refused as "Added new config entry that is not used anywhere".
   mode: "duel"
   team_size: 2
+  # Deathmatch's players: null or 2 the duel, 3 to 7 everyone for themselves (mode: dm).
+  players: null
   # The reward, by name: dense (the default) | sparse | ladder | zero, or weights
   # over kill, death, damage_dealt, damage_taken, time, win, score, ... as text,
   # "damage_dealt:0.01,kill:5" (a dict is refused on the command line).

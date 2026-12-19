@@ -3,6 +3,45 @@
 What changed in each version of pySaga, newest first. A version's number is the game's
 it simulates.
 
+## 0.3.2600 (2026-12-19)
+
+### Added
+
+- A video clip's `marks`: each character's team colour drawn under it.
+- `players`: a deathmatch of 3 to 7, everyone for themselves, starting at the map's spawn points; none
+  or 2 is the duel.
+- `classes`: chosen slots as warriors or magicians in place of the mode's, each keeping its team.
+
+### Changed
+
+- A video's `auto` window starts once every player has come near an opponent, where every player does.
+
+### Fixed
+
+- The JAX version reads a scenario whose spawn points make more than 65,536 starts, such as a
+  Monster Attack party of seven on a map of five points, starting it from a sample of 16,384.
+- Frames and videos of an episode draw its round in the episode's own mode: a domination episode's
+  capture points and their counts show, and the game's windows show its teams.
+- Videos move as smoothly as the game: no repeated frames, and the picture follows its character
+  to the pixel.
+- Videos of capture the flag show the flags, standing and carried.
+- Videos of domination play a capture's count and its take.
+- Videos show an item an agent used, with its picture and sound.
+
+### Compatibility
+
+| | 0.3.2600 | 0.3.2513 |
+| --- | --- | --- |
+| Rules | 9 | 9 |
+| State schema | 4 | 4 |
+| Action space | 1 | 1 |
+| Observation layout | 8edaf1354cb4 | 8edaf1354cb4 |
+| Observation function | 4 | 4 |
+| Content tables | 7712db7920dc | 7712db7920dc |
+| Built-in bots | 2 | 2 |
+
+Its simulation is the game's 0.3.2600.
+
 ## 0.3.2513 (2026-12-16)
 
 ### Added

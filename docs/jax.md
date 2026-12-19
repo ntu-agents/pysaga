@@ -168,9 +168,10 @@ state the JAX version reached.
 
 An episode is reset from a key, and the same key always gives the same episode: each one is an
 exact game episode, reproducible from its key. Its start is taken from the export's bank of
-starts, chosen by the key (on a set of maps, its map first, then a start of that map's): every possible start where the map's starts are finite (its spawn
-points), and a sample of 16,384 where they are not (a map such as Green, whose starts are random);
-on a set of maps, its maps share the 16,384.
+starts, chosen by the key (on a set of maps, its map first, then a start of that map's): every possible start where the map's starts are its spawn points and
+number at most 65,536, and a sample of 16,384 where they are more (seven players in a deathmatch on a
+map of five points make 78,125) or not finite (a map such as Green, whose starts are random); on a set
+of maps, its maps share the 16,384.
 
 These are not the episodes the package's own vector environment plays for a seed, which draws a
 start afresh and moves its seeds on by its number of worlds.

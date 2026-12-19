@@ -1072,9 +1072,9 @@ def zero_sum():
 
 
 def loadout():
-    """The loadout option: its shape normalised and the game's refusals passed on, carried by a
-    replay file through both environments' one writer, read by the game's own replay player,
-    the format's version the game's, and a policy export that cannot carry it refused."""
+    """The loadout option, and the classes beside it: their shape normalised and the game's refusals
+    passed on, carried by a replay file through both environments' one writer, read by the game's own
+    replay player, the format's version the game's, and a policy export that cannot carry it refused."""
     import json
     import os
     import tempfile
@@ -1086,8 +1086,11 @@ def loadout():
     print("\nloadout:")
     # Slot 1 of a duel is the magician: the strike, an ice spell (92) and the ice magician's weapon (106)
     spec = {"1": {"abilities": [0, 92], "weapon": 106}}
-    env = SagaEnv(map_name=GREENHAVEN, kit="basic", scripted="0:melee", time_limit=20, loadout=spec)
-    check("a yaml's string slots are read as numbers", env.loadout == {1: {"abilities": [0, 92], "weapon": 106}}, str(env.loadout))
+    # And slot 0, the duel's warrior, named a magician (classes), as a yaml names it
+    classes = {"0": "magician"}
+    env = SagaEnv(map_name=GREENHAVEN, kit="basic", scripted="0:melee", time_limit=20, loadout=spec, classes=classes)
+    check("a yaml's string slots are read as numbers", env.loadout == {1: {"abilities": [0, 92], "weapon": 106}}
+          and env.classes == {0: "magician"}, "%s, %s" % (env.loadout, env.classes))
     refused = {}
     for name, kw in (("a command line's string", dict(loadout="1:weapon=106")),
                      ("a key it does not know", dict(loadout={1: {"weapons": 106}})),
@@ -1096,7 +1099,9 @@ def loadout():
                      ("a slot out of range", dict(loadout={5: {"weapon": 75}})),
                      ("a fraction", dict(loadout={1: {"weapon": 106.5}})),
                      ("a bool", dict(loadout={1: {"abilities": [True]}})),
-                     ("a slot named twice", dict(loadout={1: {"weapon": 106}, "1": {"weapon": 100}}))):
+                     ("a slot named twice", dict(loadout={1: {"weapon": 106}, "1": {"weapon": 100}})),
+                     ("classes as a string", dict(classes="0:magician")),
+                     ("a class of no name", dict(classes={0: "priest"}))):
         try:
             SagaEnv(map_name=GREENHAVEN, kit=kw.pop("kit", "basic"), **kw)
             refused[name] = ""
@@ -1106,7 +1111,8 @@ def loadout():
           and "weapons" in refused["a key it does not know"] and "progression" in refused["abilities with progression"]
           and "other character type" in refused["another type's weapon"] and "slot 5" in refused["a slot out of range"]
           and "whole number" in refused["a fraction"] and "whole number" in refused["a bool"]
-          and "named twice" in refused["a slot named twice"],
+          and "named twice" in refused["a slot named twice"]
+          and "config file" in refused["classes as a string"] and "warrior, magician" in refused["a class of no name"],
           "; ".join("%s: %s" % kv for kv in refused.items()))
 
     env.reset(seed=4)
@@ -1124,26 +1130,52 @@ def loadout():
     again.reset(seed=r["episodes"][0]["seed"])
     for acts in r["episodes"][0]["actions"]:
         again.step(acts)
-    check("a replay records the loadout and replays to its hash", r["env"].get("loadout") == spec
-          and again.state_hash() == r["episodes"][0]["hash"], str(r["env"].get("loadout")))
+    check("a replay records the loadout and the classes and replays to its hash", r["env"].get("loadout") == spec
+          and r["env"].get("classes") == classes and again.state_hash() == r["episodes"][0]["hash"],
+          "%s, %s" % (r["env"].get("loadout"), r["env"].get("classes")))
     check("its format is the game's own", r["version"] == replay_version() == int(jpype.JClass("saga.sim.rl.ReplayFile").VERSION),
           str(r["version"]))
     sc = jpype.JClass("saga.sim.rl.ReplayPlayer").scenarioOf(jpype.JClass("saga.sim.rl.ReplaySources")(
         jpype.JClass("saga.sim.rl.ReplayFile").read(jpype.JClass("java.io.File")(path))))
     check("and the game's own replay player deals it", int(sc.weapons[1]) == 106 and list(sc.hotbars[1])[:2] == [0, 92]
           and int(sc.weapons[0]) == -1, str(list(sc.weapons)))
-    vec = VecSagaEnv(2, map_name=GREENHAVEN, kit="basic", scripted="0:melee", time_limit=20, loadout=spec, seed=2)
+    check("  and makes slot 0 the magician the file names", int(sc.types[0]) == 1 and sc.classesNamed(), str(list(sc.types)))
+    vec = VecSagaEnv(2, map_name=GREENHAVEN, kit="basic", scripted="0:melee", time_limit=20, loadout=spec, classes=classes, seed=2)
     vec.reset()
     vec.step(np.zeros((2, 1), dtype=np.int32))
     vpath = os.path.join(tempfile.gettempdir(), "saga-conformance-loadout-vec.json")
     vec.save_replay(vpath)
     v = json.load(open(vpath, encoding="utf-8"))
     check("the vectorised environment records it by the same writer", v["env"].get("loadout") == spec
-          and set(v["env"]) == set(r["env"]), str(sorted(set(v["env"]) ^ set(r["env"]))))
+          and v["env"].get("classes") == classes and set(v["env"]) == set(r["env"]), str(sorted(set(v["env"]) ^ set(r["env"]))))
 
     plain = SagaEnv(map_name=GREENHAVEN, kit="basic", scripted="0:melee")
-    check("a file without a loadout names none, so an older pysaga still reads it",
-          "loadout" not in plain.replay_env(), str(sorted(plain.replay_env())))
+    check("a file without a loadout or classes names neither, so an older pysaga still reads it",
+          "loadout" not in plain.replay_env() and "classes" not in plain.replay_env()
+          and "players" not in plain.replay_env(), str(sorted(plain.replay_env())))
+
+    # Deathmatch's players, carried the same way: recorded where given, replayed to its hash, and the
+    # game's replay player builds the episode with them (everyone for themselves at the map's points)
+    dm = SagaEnv(map_name="Stoneybridge", mode="dm", players=3, scripted="1:melee,2:melee", time_limit=20)
+    dm.reset(seed=6)
+    for _ in range(60):
+        legal = [a for a, ok in enumerate(dm.get_avail_agent_actions(0)) if ok]
+        _, _, term, trunc, _ = dm.step([int(rng.choice(legal))])
+        if term or trunc:
+            break
+    dpath = os.path.join(tempfile.gettempdir(), "saga-conformance-players.json")
+    dm.save_replay(dpath)
+    d = json.load(open(dpath, encoding="utf-8"))
+    dagain = SagaEnv(**replays.options(dpath, 0))
+    dagain.reset(seed=d["episodes"][0]["seed"])
+    for acts in d["episodes"][0]["actions"]:
+        dagain.step(acts)
+    dsc = jpype.JClass("saga.sim.rl.ReplayPlayer").scenarioOf(jpype.JClass("saga.sim.rl.ReplaySources")(
+        jpype.JClass("saga.sim.rl.ReplayFile").read(jpype.JClass("java.io.File")(dpath))))
+    check("a deathmatch's players are recorded, replay to its hash, and the game's replay player builds them",
+          d["env"].get("players") == 3 and dagain.state_hash() == d["episodes"][0]["hash"]
+          and int(dsc.agents) == 3 and sorted(int(t) for t in dsc.teams) == [1, 2, 3],
+          "%s players, %d agents" % (d["env"].get("players"), int(dsc.agents)))
 
     # The reference's own example is a check of the docs, run from the checkout by rl-test
     # (tools/public/reference_example.py): an installed pysaga holds no docs

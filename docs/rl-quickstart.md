@@ -221,7 +221,10 @@ or one pySaga chooses (`auto`, the length to choose): the most eventful seconds 
 where health is lost, different abilities are cast and the characters stand apart rather than on
 top of each other, never one in which it dies or respawns. A window away from the map's edges is
 preferred, since there the view stops following and the fight runs off its side; a learner that
-never leaves an edge is filmed there, and said. Two clips of one episode never show the same moment.
+never leaves an edge is filmed there, and said. A chosen window starts once every player has come
+near an opponent, not while players are still walking from where they began; where some player
+never does, the window is chosen without waiting for it, and said. Two clips of
+one episode never show the same moment.
 
 ```python
 from pysaga import video
@@ -256,7 +259,9 @@ that list as `"clips"` and the options below.
 | `client` | the fetched one | The game's client jar to film with. |
 
 A clip's options: `replay`, `episode` (0 first), `follow` (the learner's number, 0 first),
-`start` and `end` or `auto` (seconds), and `caption`, a line drawn into the clip.
+`start` and `end` or `auto` (seconds), `caption`, a line drawn into the clip, and `marks`
+(off by default), each character's team colour drawn under it. The game has colours for four
+teams: in a deathmatch of more than four players, the fifth on show the neutral colour.
 
 pySaga first plays every episode again and refuses one that does not reach the end state it
 recorded, as `pysaga.replay` does: a replay made with another version of the game plays a

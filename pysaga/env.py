@@ -50,7 +50,7 @@ class SagaEnv(MultiAgentEnv):
     def __init__(self, map_name=DEFAULT_MAP, seed=None, root=None,
                  common_reward=False, reward_scalarisation="sum",
                  observability="full", progression=False, reward="dense",
-                 mode="duel", team_size=2, scripted=None, kit="dealt", loadout=None, map_seed="fixed",
+                 mode="duel", team_size=2, players=None, classes=None, scripted=None, kit="dealt", loadout=None, map_seed="fixed",
                  map_set_size=None, map_schedule=None, monsters=0, frame_skip=4, normalise=None,
                  time_limit=300, score_limit=None, cutoff=None, lives=5, pool=None, zero_sum="none",
                  action_space="primitive", masks=None, mask_fn=None, macro_interrupts=None, macro_check=0,
@@ -154,6 +154,12 @@ class SagaEnv(MultiAgentEnv):
         strike alone, which is what a character has in the real client -- the kit
         a policy needs if it is to play there (neural:<file>).
 
+        classes names slots' classes in place of the mode's ({slot: "warrior" or
+        "magician"}): each mode otherwise gives warriors and magicians by slot. A
+        named class is dealt its kit, and a loadout and the kit are judged for it.
+        The game refuses, with the reason, a slot out of range and another name. A
+        replay file carries it. From a config file only, as loadout.
+
         loadout gives slots their own abilities and weapon, in place of the kit:
         {slot: {"abilities": [n, ...], "weapon": n}}, either key optional. abilities
         are up to nine ability numbers in hotbar order (0 is the weapon strike); the
@@ -200,7 +206,7 @@ class SagaEnv(MultiAgentEnv):
                 "unknown argument(s) %s -- accepted: %s"
                 % (", ".join(sorted(repr(k) for k in kwargs)),
                    "map_name, seed, root, common_reward, reward_scalarisation, "
-                   "observability, progression, reward, mode, team_size, scripted, kit, loadout, map_seed, "
+                   "observability, progression, reward, mode, team_size, players, classes, scripted, kit, loadout, map_seed, "
                    "map_set_size, map_schedule, monsters, frame_skip, normalise, time_limit, score_limit, cutoff, lives, pool, zero_sum, "
                    "action_space, masks, mask_fn, macro_interrupts, macro_check, awaits"))
         if map_schedule:
@@ -239,8 +245,10 @@ class SagaEnv(MultiAgentEnv):
         # did not.
         self.loadout = _loadout(loadout)
         map_set = _map_set(map_name, map_seed, map_set_size)
+        self.players = int(players or 0)
+        self.classes = _classes(classes)
         scenario = _scenario(Scenario, mode, _first_map(map_name, map_set), team_size, progression, kit, monsters,
-                             frame_skip, time_limit, score_limit, cutoff, lives, self.loadout, pool)
+                             frame_skip, time_limit, score_limit, cutoff, lives, self.loadout, pool, self.players, self.classes)
         self.round = _round_record(scenario)
         self.pool = int(scenario.poolCapacity)
 
@@ -665,6 +673,10 @@ def _replay_env(env):
     return {"map_name": env.map_name, "map_seed": env.map_seed,
             **({"map_set_size": env.map_set_size} if getattr(env, "map_set_size", None) is not None else {}),
             "mode": env.mode, "team_size": env.team_size,
+            # Deathmatch's players, named only where the option was given (0: the mode's own)
+            **({"players": env.players} if getattr(env, "players", 0) else {}),
+            # The slots' classes, named only where the option was given (none: the mode's own)
+            **({"classes": {str(k): v for k, v in env.classes.items()}} if getattr(env, "classes", None) else {}),
             "kit": env.kit, "progression": env.progression,
             "monsters": env.monsters, "frame_skip": env.frame_skip, "observability": env.observability, **env.round,
             # The ability pool's rows, named only where the scenario names another than the default
@@ -757,6 +769,34 @@ def _action_space(env, mask_fn):
     return space.withUser(_MaskFn())
 
 
+def _whole(v, what, option):
+    """A whole number, or a string of one (a yaml's key): never a bool, a fraction or a float."""
+    if isinstance(v, str) and v.strip().lstrip("-").isdigit():
+        return int(v)
+    if isinstance(v, numbers.Integral) and not isinstance(v, bool):
+        return int(v)
+    raise ValueError("%s: %s %r is no whole number" % (option, what, v))
+
+
+def _classes(spec):
+    """The classes option as {slot: name}, a slot's key a number or a numeric string (a yaml's).
+    Only its shape is judged here; which names are classes, and which slots are agents, is the
+    game's to refuse (Scenario.build), and its reason is passed on."""
+    if spec is None:
+        return {}
+    if not isinstance(spec, dict):
+        raise ValueError("classes=%r: a mapping {slot: \"warrior\" or \"magician\"}, given in a config file or in Python" % (spec,))
+    out = {}
+    for slot, name in spec.items():
+        k = _whole(slot, "the slot", "classes")
+        if k in out:
+            raise ValueError("classes: slot %d is named twice (%r)" % (k, list(spec)))
+        if not isinstance(name, str):
+            raise ValueError("classes: slot %d's %r is not a class's name" % (k, name))
+        out[k] = name
+    return dict(sorted(out.items()))
+
+
 def _loadout(spec):
     """The loadout option as numbers: {slot: {"abilities": [n, ...], "weapon": n}}, either key
     optional, a slot's key a number or a numeric string (a yaml's). Only its shape is judged
@@ -770,12 +810,7 @@ def _loadout(spec):
     if not isinstance(spec, dict):
         raise TypeError("loadout must be a mapping {slot: {abilities, weapon}}, not %r" % (spec,))
     def number(v, what):
-        # A whole number, or a string of one (a yaml's key): never a bool, a fraction or a float
-        if isinstance(v, str) and v.strip().lstrip("-").isdigit():
-            return int(v)
-        if isinstance(v, numbers.Integral) and not isinstance(v, bool):
-            return int(v)
-        raise ValueError("loadout: %s %r is no whole number" % (what, v))
+        return _whole(v, what, "loadout")
 
     out = {}
     for slot, entry in spec.items():
@@ -872,7 +907,7 @@ def _first_map(map_name, map_set):
 
 
 def _scenario(Scenario, mode, map_name, team_size, progression, kit="dealt", monsters=0, frame_skip=4,
-              time_limit=300, score_limit=None, cutoff=None, lives=5, loadout=None, pool=None):
+              time_limit=300, score_limit=None, cutoff=None, lives=5, loadout=None, pool=None, players=0, classes=None):
     """The Java Scenario for a mode -- the one place the mode names are read.
 
     Shared by SagaEnv and VecSagaEnv, so neither can enumerate the modes a second
@@ -889,8 +924,8 @@ def _scenario(Scenario, mode, map_name, team_size, progression, kit="dealt", mon
     unreachable in a team mode, and the episode dealt fixed builds while reporting
     progression=True.
     """
-    # Every option is the game's to order and to judge (Scenario.build: the mode's agents, the
-    # kit or progression, the loadouts, the monsters, then the round and the decision rate), the
+    # Every option is the game's to order and to judge (Scenario.build: the mode's agents, their
+    # classes, the kit or progression, the loadouts, the monsters, then the round and the decision rate), the
     # same builder a replay's ReplayPlayer.scenarioOf and a balance run use. Here only Python's
     # values become Java's, and a refusal of the builder becomes a ValueError, pysaga's word for
     # an option refused (notes/rl.md, The scenario builder).
@@ -906,6 +941,9 @@ def _scenario(Scenario, mode, map_name, team_size, progression, kit="dealt", mon
     o.mode = str(mode)
     o.map = map_name
     o.teamSize = int(team_size or 0)
+    o.players = int(players or 0)
+    for slot, name in (classes or {}).items():
+        o.classes.put(jpype.JInt(int(slot)), str(name))
     o.kit = str(kit)
     o.progression = bool(progression)
     Loadout = jpype.JClass("saga.sim.rl.Scenario$Loadout")

@@ -125,13 +125,9 @@ def make(clips, out, size=(1280, 720), fps=30, sound=True, intro=True, end=True,
         if c.auto is not None:
             same = (os.path.abspath(c.replay), c.episode)
             taken = [q[1] for q in plans if q[1] is not None and (os.path.abspath(q[0].replay), q[0].episode) == same]
-            p[1] = finder.best(played, c.auto, cut_size, taken)
-            if p[1] is None:
-                # A learner that keeps near a map's edge is filmed there rather than not at all, and said
-                p[1] = finder.best(played, c.auto, cut_size, taken, keep_edge=False)
-                if p[1] is not None:
-                    edge = "no window keeps learner %d from the map's edge; chosen near it" % c.follow
-                    p[2] = edge if p[2] is None else p[2] + "; " + edge
+            p[1], said = finder.choose(played, c.auto, cut_size, taken, c.follow)
+            if said:
+                p[2] = said if p[2] is None else p[2] + "; " + said
             if p[1] is None:
                 raise RuntimeError("%s, episode %d: no window of %s s holds learner %d present and standing throughout%s"
                                    % (c.replay, c.episode, c.auto, c.follow,
@@ -156,7 +152,7 @@ def make(clips, out, size=(1280, 720), fps=30, sound=True, intro=True, end=True,
             look = GameLook(env, client=client)
             try:
                 film = look.film(_one_episode(c.replay, c.episode), a, b, fps, learner=c.follow, names=names, sound=sound,
-                                 caption=c.caption, intro=intro and first, outro=end and final, card=out_size, scale=scale,
+                                 caption=c.caption, marks=c.marks, intro=intro and first, outro=end and final, card=out_size, scale=scale,
                                  intro_logo=scale, end_logo=scale)
                 composer.piece()
                 for tick, x, y, img in film.frames():

@@ -4,7 +4,7 @@ import json
 import os
 
 #: What a clip of a video file (python -m pysaga.video clips.json) may name.
-CLIP_KEYS = ("replay", "episode", "follow", "start", "end", "auto", "caption")
+CLIP_KEYS = ("replay", "episode", "follow", "start", "end", "auto", "caption", "marks")
 #: What a video file may name beside its clips: make()'s options.
 VIDEO_KEYS = ("clips", "size", "fps", "sound", "intro", "end", "names", "fade", "limit", "crf")
 
@@ -12,10 +12,11 @@ VIDEO_KEYS = ("clips", "size", "fps", "sound", "intro", "end", "names", "fade", 
 class Clip(object):
     """One clip of a video: a replay file, one of its episodes, the learner it follows (its own
     number, 0 first), and either start and end, in seconds of play, or auto, a length in seconds
-    for pySaga to choose the clip's most eventful window of (the finder). caption: a line drawn
+    for pySaga to choose the clip's most eventful window of (the finder). marks: each character's
+    team colour drawn under it. caption: a line drawn
     into the clip's frames, or none."""
 
-    def __init__(self, replay, episode=0, follow=0, start=None, end=None, auto=None, caption=""):
+    def __init__(self, replay, episode=0, follow=0, start=None, end=None, auto=None, caption="", marks=False):
         self.replay = str(replay)
         self.episode = int(episode)
         self.follow = int(follow)
@@ -23,6 +24,9 @@ class Clip(object):
         self.end = None if end is None else float(end)
         self.auto = None if auto is None else float(auto)
         self.caption = str(caption or "")
+        if not isinstance(marks, bool):
+            raise ValueError("a clip's marks is true or false, not %r" % (marks,))
+        self.marks = marks
         if self.episode < 0 or self.follow < 0:
             raise ValueError("a clip of episode %d following learner %d: both count from 0" % (self.episode, self.follow))
         if (self.auto is None) == (self.start is None and self.end is None):

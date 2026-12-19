@@ -27,7 +27,7 @@ makes EPyMARL drive it; any other loop can drive it directly.
 import numpy as np
 
 from . import bridge
-from .env import (DEFAULT_MAP, MODES, _map_set, _first_map, _replay_file, _replay_head, _replay_env, _episode_start, _export_maps, _loadout, _record_space, _action_space, _episode_info, _map_entry, _map_info, _map_texts, _recorded_map, _observability, _reward,
+from .env import (DEFAULT_MAP, MODES, _map_set, _first_map, _replay_file, _replay_head, _replay_env, _episode_start, _export_maps, _loadout, _classes, _record_space, _action_space, _episode_info, _map_entry, _map_info, _map_texts, _recorded_map, _observability, _reward,
                   _round_record, _scenario, scripted_specs, _stats, _zero_sum)
 
 
@@ -36,7 +36,7 @@ class VecSagaEnv(object):
     def __init__(self, n_envs, map_name=DEFAULT_MAP, seed=None, root=None,
                  common_reward=False, reward_scalarisation="sum",
                  observability="full", progression=False, reward="dense",
-                 mode="duel", team_size=2, parallel=True, auto_reset=False,
+                 mode="duel", team_size=2, players=None, classes=None, parallel=True, auto_reset=False,
                  scripted=None, kit="dealt", loadout=None, map_seed="fixed", map_set_size=None, map_schedule=None, monsters=0, frame_skip=4, normalise=None,
                  time_limit=300, score_limit=None, cutoff=None, lives=5, pool=None, zero_sum="none",
                  action_space="primitive", masks=None, mask_fn=None, macro_interrupts=None, macro_check=0, awaits=None, starts=None, **kwargs):
@@ -111,8 +111,10 @@ class VecSagaEnv(object):
         self._norm = None if normalise is None else for_environment(normalise)
         self.loadout = _loadout(loadout)
         map_set = _map_set(map_name, map_seed, map_set_size)
+        self.players = int(players or 0)
+        self.classes = _classes(classes)
         scenario = _scenario(Scenario, mode, _first_map(map_name, map_set), team_size, progression, kit, monsters,
-                             frame_skip, time_limit, score_limit, cutoff, lives, self.loadout, pool)
+                             frame_skip, time_limit, score_limit, cutoff, lives, self.loadout, pool, self.players, self.classes)
         self.round = _round_record(scenario)
         self.pool = int(scenario.poolCapacity)
         self.frame_skip = int(scenario.frameSkip)

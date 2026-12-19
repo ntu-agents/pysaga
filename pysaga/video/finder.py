@@ -7,7 +7,9 @@ there, and how far apart the characters there stand (SPREAD), less the pairs sta
 (STACKED). A window in which the follower is absent, dead or put elsewhere (a respawn or a teleport:
 a step longer than a walk) is never chosen, since the picture would rest on a corpse or jump; one in
 which it comes near a map's edge (EDGE), where the fight runs off to the picture's side, is chosen
-only where no other is (best's keep_edge, which make() says). The box is the cut centred on the follower, as the
+only where no other is (best's keep_edge, which make() says). Nor does one start before every player has
+met the others (start: each has come within MEET of a foe), so a clip does not open on players still
+walking from their spawns, unless some player never meets one (best's met, which make() says too). The box is the cut centred on the follower, as the
 camera holds it away from a map's edges, so a window is chosen, never drawn, by it. Two clips of one
 episode never show the same moment (best's taken).
 
@@ -35,8 +37,9 @@ STACKED = 12.0
 #: the fight runs off to the picture's side. Less where the map is not that much larger than the
 #: cut, and nothing on an axis the whole map fits in the cut along (edge_box).
 EDGE = 0.25
-#: The seconds at an episode's start no window may take: the spawn, before anyone meets.
-SETTLE = 3.0
+#: How near, in pixels along each axis, a player must come to a foe to have met the others: a fixed
+#: distance, about half the height of the game's own view, at which both stand in one picture.
+MEET = 180
 #: A step longer than this, in pixels between two decisions, is a placement, not a walk.
 JUMP = 64
 
@@ -53,10 +56,13 @@ class Played(object):
         self.map_px = map_px
 
 
-def play(env, path, episode, follow):
+def play(env, path, episode, follow, more=None):
     """Episode `episode` of a replay file played again on `env` (made by pysaga.replay.options from
     the same file and episode): each decision's places, health, presence and life of every slot, and
-    the casts in flight."""
+    the casts in flight, and each slot's distance to its nearest living foe (foe: the larger of the two
+    axes' distances, None where it has none), by the game's own rule of friend and foe, asked once for
+    each pair of teams, kinds and parties seen. more, if given, is asked of the world's state at each row, and the dict it
+    returns is added to the row: what a caller's own choice of a window reads beside these."""
     import jpype
     import json
     with open(path, encoding="utf-8") as f:
@@ -67,15 +73,38 @@ def play(env, path, episode, follow):
     from pysaga.replay import replay_episode
     jenv = env._env
     st = jenv.world().state()
+    hostile = jpype.JClass("saga.sim.World").hostile
+    asked = {}
     rows = []
+
+    def foes(cap, xs, ys, on):
+        who = [(int(st.team[i]), int(st.kind[i]) != 0, int(st.party[i])) for i in range(cap)]
+        live = [i for i in range(cap) if on[i] and int(st.alive[i]) != 0]
+        out = []
+        for i in range(cap):
+            near = None
+            for j in live:
+                if j == i:
+                    continue
+                key = (who[i], who[j])
+                if key not in asked:
+                    asked[key] = bool(hostile(who[i][0], who[i][1], who[i][2], who[j][0], who[j][1], who[j][2]))
+                if asked[key]:
+                    dist = max(abs(xs[i] - xs[j]), abs(ys[i] - ys[j]))
+                    near = dist if near is None else min(near, dist)
+            out.append(near)
+        return out
 
     def each(acts):
         cap = int(st.capacity)
-        rows.append({"x": [int(st.pixelX(i)) for i in range(cap)], "y": [int(st.pixelY(i)) for i in range(cap)],
-                     "hp": [int(st.health[i]) for i in range(cap)],
-                     "on": [int(st.present[i]) != 0 for i in range(cap)],
+        xs, ys = [int(st.pixelX(i)) for i in range(cap)], [int(st.pixelY(i)) for i in range(cap)]
+        on = [int(st.present[i]) != 0 for i in range(cap)]
+        rows.append({"x": xs, "y": ys, "hp": [int(st.health[i]) for i in range(cap)], "on": on,
                      "alive": [int(st.alive[i]) != 0 for i in range(cap)],
-                     "casts": casts_row(st)})
+                     "player": [on[i] and int(st.kind[i]) == 0 for i in range(cap)],
+                     "foe": foes(cap, xs, ys, on), "casts": casts_row(st)})
+        if more is not None:
+            rows[-1].update(more(st))
 
     ok, map_ok, _ = replay_episode(env, parsed, sources, e, episode, each)
     slot = int(jenv.slotOf(int(follow)))
@@ -85,6 +114,31 @@ def play(env, path, episode, follow):
     map_px = (int(compiled.width) * tile, int(compiled.height) * tile)
     return Played(rows, env.frame_skip * 0.05, slot, ok, bool(parsed.schemaAlone()), None if across is None else str(across),
                   map_px, map_ok)
+
+
+def meetings(rows):
+    """Each player's first decision within MEET of a foe, by slot, and the players that never come so
+    near (sorted). A player is a slot present as a player at some row."""
+    first = {}
+    seen = set()
+    for d, r in enumerate(rows):
+        for i, p in enumerate(r["player"]):
+            if not p:
+                continue
+            seen.add(i)
+            if i not in first and r["foe"][i] is not None and r["foe"][i] <= MEET:
+                first[i] = d
+    return first, sorted(seen - set(first))
+
+
+def start(rows):
+    """The first decision a window may start at: the one by which every player of the episode has met
+    the others, each having come within MEET of a foe at some decision up to it. None where a player
+    never does (meetings names it)."""
+    first, never = meetings(rows)
+    if never:
+        return None
+    return max([1] + list(first.values()))
 
 
 def edge_box(map_px, cut):
@@ -142,18 +196,21 @@ def score(rows, slot, a, window, half, region):
     return lost + VARIETY * len(seen) + SPREAD * spread / float(window + 1) - STACKED * pairs
 
 
-def best(played, seconds, cut, taken=(), keep_edge=True):
+def best(played, seconds, cut, taken=(), keep_edge=True, met=True):
     """The best window of `seconds` following the played episode's follower, as decisions
     [from, to), or None where no window of that length holds the follower present throughout
-    (and, with keep_edge, away from the map's edges: edge_box). A window overlapping one of `taken`
+    (and, with keep_edge, away from the map's edges: edge_box), or, with met, none starts after every
+    player met the others (start). A window overlapping one of `taken`
     (the windows other clips of the episode show) is not chosen."""
     window = max(1, int(round(seconds / played.decision_s)))
-    settle = int(round(SETTLE / played.decision_s))
     rows = played.rows
+    first = start(rows) if met else 1
+    if first is None:
+        return None
     half = (cut[0] / 2.0, cut[1] / 2.0)
     region = edge_box(played.map_px, cut) if keep_edge else None
     top = None
-    for a in range(max(1, settle), len(rows) - window - 1):
+    for a in range(first, len(rows) - window - 1):
         if any(a < o1 and o0 < a + window for o0, o1 in taken):
             continue
         s = score(rows, played.slot, a, window, half, region)
@@ -162,3 +219,30 @@ def best(played, seconds, cut, taken=(), keep_edge=True):
     if top is None:
         return None
     return top[1], top[1] + window
+
+
+def choose(played, seconds, cut, taken, learner):
+    """The window an auto clip shows, and what is to be said of it (None: nothing): best's, its two
+    preferences each given up only where no window keeps it, and said. An episode in which a player
+    never meets an opponent is filmed without waiting for it, and a learner that keeps near a map's
+    edge is filmed there, rather than either not at all. (None, None) where no window holds the
+    learner present and standing even so."""
+    for met, keep_edge in ((True, True), (True, False), (False, True), (False, False)):
+        window = best(played, seconds, cut, taken, keep_edge=keep_edge, met=met)
+        if window is not None:
+            break
+    if window is None:
+        return None, None
+    said = []
+    if not met:
+        # Given up for one of two causes: a player never met an opponent, or every player did but too
+        # late for a window of this length to start after it
+        never = meetings(played.rows)[1]
+        if never:
+            said.append("slot%s %s never came near an opponent; chosen without waiting for %s"
+                        % ("s" if len(never) > 1 else "", ", ".join(str(i) for i in never), "them" if len(never) > 1 else "it"))
+        else:
+            said.append("no window of %s s starts after every player had met an opponent; an earlier one chosen" % seconds)
+    if not keep_edge:
+        said.append("no window keeps learner %d from the map's edge; chosen near it" % learner)
+    return window, "; ".join(said) or None

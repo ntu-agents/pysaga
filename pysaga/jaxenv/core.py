@@ -49,7 +49,7 @@ PORTED = {"world": {"modes": ("dm", "tdm", "dom", "ctf", "ma"), "templates": ("P
                                 "EQP_HIT", "EQP_HIT_RESET"),
                     "items": ("HEAL", "STRENGTH", "INTELLIGENCE", "MAX_HEALTH", "MAX_STRENGTH", "MAX_INTELLIGENCE",
                               "FULL_HEAL", "EXPERIENCE", "DEC_KILLS", "TIMED"),
-                    "settings": ("progression", "progression_orders", "shop", "monsters"),
+                    "settings": ("progression", "progression_orders", "shop", "monsters", "deathmatch_players", "classes"),
                     "compositions": ("dec_kills_with_a_kill", "timed_item_death_before_end", "timed_item_end_hit", "learn_then_cast",
                                      "learn_lent_refused", "learn_no_free_slot", "learn_other_element",
                                      "learn_while_dead", "spend_at_share_end", "set_bounce_teleport", "set_purchase",

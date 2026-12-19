@@ -25,7 +25,8 @@ to a default and trains a different game from the one you asked for.
 
 | option | default | explained in |
 | --- | --- | --- |
-| `mode`, `team_size` | `"duel"`, `2` | [Modes](#modes) |
+| `mode`, `team_size`, `players` | `"duel"`, `2`, none | [Modes](#modes) |
+| `classes` | none | [A class of your own](#a-class-of-your-own) |
 | `kit`, `progression` | `"dealt"`, `False` | [What a character starts with](#what-a-character-starts-with) |
 | `action_space`, `masks`, `mask_fn`, `macro_interrupts`, `macro_check` | `"primitive"`, none, none, none, `0` | [The macro action space](#the-macro-action-space) |
 | `loadout` | none | [A loadout of your own](#a-loadout-of-your-own) |
@@ -103,11 +104,13 @@ as far in game time at 2 ticks as at 4.
 ### Modes
 
 `mode` chooses the scenario. `team_size` sets the number of players on each side in the
-two team modes.
+two team modes. `players` sets the number in `"dm"`: none or 2 is the duel; 3 to 7 is
+everyone for themselves, each character its own side.
 
 | `mode` | sides | characters | character types | the score, and its default limit |
 | --- | --- | --- | --- | --- |
 | `"duel"` (or `"dm"`) | every character is its own side | 2, in slots 0 and 1 | slot 0 is a warrior, slot 1 a magician | a character's score, 3 |
+| `"dm"` with `players` 3 to 7 | every character is its own side, slot *i* team *i* + 1 | `players` | warriors and magicians by turns | a character's score, 10 |
 | `"tdm"` (or `"team_deathmatch"`) | teams 1 and 2 | 2 x `team_size`; slot *i* plays for team 1 + (*i* mod 2) | team 1 are warriors, team 2 magicians | the team's players' scores, 10 |
 | `"dom"` (or `"domination"`) | teams 1 and 2 | as in `"tdm"` | as in `"tdm"` | the team's points, 30 |
 | `"ma"` (or `"monster_attack"`) | team 1, against the monsters | `team_size`, all on team 1 | warriors and magicians by turns | monsters the team killed, 30 |
@@ -122,7 +125,10 @@ Every character occupies a numbered **slot** in the world. Slots matter for nami
 
 - **Where characters start.** In a duel, the two characters spawn at random walkable
   places 40 to 140 px apart. That is close enough for a random policy to land a first hit
-  soon, which makes the damage reward discoverable. In the team modes, each team starts on
+  soon, which makes the damage reward discoverable. With `players` 3 or more, each character
+  starts on any spawn point of the map that is no capture point, as in the game's own
+  deathmatch, two of them on one point now and then; so going from 2 players to 3 changes the
+  start and the score limit as well as the number. In the team modes, each team starts on
   the spawn points the map gives that team; a spawn point with no team serves no team there.
   In Monster Attack the one team starts on any spawn point of the map, capture points
   included, as in the game. A team the map gives no point to start at is refused when the
@@ -284,6 +290,25 @@ round in the real game. So if you want a policy to play in the game as a bot tha
 like a player ("player mode", [section 9](#9-exporting-evaluating-watching-and-playing-against-a-trained-policy)), train it with
 `kit="basic"` or with `progression=True`. You cannot set both, since `progression=True` already
 starts from the basic strike, and adds learning on top.
+
+### A class of your own
+
+`classes` makes chosen slots warriors or magicians in place of what the mode gives them
+([Modes](#modes)). Slots it does not name keep the mode's. A slot keeps its team.
+
+```python
+env = SagaEnv(mode="tdm", team_size=3,
+              classes={2: "magician"})   # a magician on team 1, beside two warriors
+```
+
+- A class is `"warrior"` or `"magician"`. A slot's key may be a number or a numeric string,
+  as a YAML file gives it.
+- The slot is dealt its class's kit, and `kit`, `progression` and a
+  [loadout](#a-loadout-of-your-own) apply to the class it names: a loadout's abilities and
+  weapon must be ones that class could hold.
+- A slot out of range or another name raises an error when the environment is made.
+- In EPyMARL, `classes` is given in the config file (`env_args.classes`), as `loadout` is.
+- A replay file records the classes, so the episode replays the same.
 
 ### A loadout of your own
 
@@ -801,7 +826,8 @@ With `common_reward=True`, `step()` returns a single number instead of one per l
 the learners' rewards added up (`reward_scalarisation="sum"`) or averaged (`"mean"`).
 EPyMARL's centralised algorithms (QMIX, VDN, MAPPO, COMA) expect this. Its independent
 ones (IQL, IA2C, IPPO) use one reward per learner. Only use a common reward when all
-learners are on the same side, with the other side played by bots. If learners on
+learners are on the same side, with the other side played by bots; in a deathmatch each
+learner is a side of its own, so none share one. If learners on
 opposing sides shared one reward, their rewards would cancel out.
 
 ### A reward of your own

@@ -438,7 +438,7 @@ class Render(object):
     the environment's text, then frame(request) per frame, or film(...) once, the child's last."""
 
     #: The render stream's first words, the client's own.
-    MAGIC = "saga-render 4"
+    MAGIC = "saga-render 5"
 
     #: A request's kind, its first byte: a frame, or a film.
     ASK_FRAME, ASK_FILM = 0, 1
@@ -450,7 +450,9 @@ class Render(object):
     CARD_INTRO, CARD_END = 0, 1
 
     def __init__(self, cmd, cwd, log, schema, content, catalog, version, capacity, text, bound=None,
-                 hud=False, view=VIEW, dynamics=0, bots=0):
+                 hud=False, view=VIEW, *, dynamics, bots):
+        # The simulation's dynamics and the bots' version, which the client refuses unless they are
+        # its own, have no default: a caller that left them out was refused at its first frame.
         from .children import BOUND, Child
         self.child = Child(cmd, cwd=cwd, log=log, bound=BOUND if bound is None else bound)
         self.version = version
@@ -503,10 +505,10 @@ class Render(object):
     END_WORDS = "Saga-Online.app"
 
     def film(self, start, stop, fps, learner=None, slot=None, names=True, sound=True, caption="", intro=False,
-             outro=False, card=(1920, 1080), scale=3, intro_logo=3, end_logo=2):
+             outro=False, card=(1920, 1080), scale=3, intro_logo=3, end_logo=2, marks=False):
         """A film of the episode the environment holds, the child's only request (a child that drew frames
         refuses it): a learner followed by its number, or a slot (one of the two), decisions [start, stop),
-        fps frames a second, the caption drawn
+        fps frames a second, marks: each character's team colour drawn under it, the caption drawn
         into each frame, and the cards asked (intro, outro) drawn at the video's size `card`, a scene's
         pixel `scale` pixels there, the logo at intro_logo and end_logo, the end card's words the game's
         address (END_WORDS), never another's. Returns a Film, whose frames() yields each frame as
@@ -515,7 +517,8 @@ class Render(object):
             raise ValueError("a film follows a learner or a slot: name one")
         by, who = (self.FOLLOW_LEARNER, learner) if slot is None else (self.FOLLOW_SLOT, slot)
         self.child.write(bytes([self.ASK_FILM, by]) + _pack(who) + _pack(start) + _pack(stop) + _pack(fps)
-                         + (b"\x01" if names else b"\x00") + (b"\x01" if sound else b"\x00") + _utf(caption)
+                         + (b"\x01" if names else b"\x00") + (b"\x01" if marks else b"\x00")
+                         + (b"\x01" if sound else b"\x00") + _utf(caption)
                          + (b"\x01" if intro else b"\x00") + (b"\x01" if outro else b"\x00")
                          + _pack(card[0]) + _pack(card[1]) + _pack(scale) + _pack(intro_logo) + _pack(end_logo) + _utf(self.END_WORDS))
         return Film(self)
@@ -547,6 +550,7 @@ class Film(object):
             tag = _int(child.read(4))
             if tag == Render.REC_FRAME:
                 tick = struct.unpack(">q", child.read(8))[0]
+                child.read(8)   # where the follower is drawn on the map: the client's own test reads it
                 w, h, x, y = (_int(child.read(4)) for _ in range(4))
                 yield tick, x, y, np.frombuffer(child.read(w * h * 3), dtype=np.uint8).reshape(h, w, 3)
             elif tag == Render.REC_CARD:
