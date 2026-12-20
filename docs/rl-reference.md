@@ -113,8 +113,8 @@ everyone for themselves, each character its own side.
 | `"dm"` with `players` 3 to 7 | every character is its own side, slot *i* team *i* + 1 | `players` | warriors and magicians by turns | a character's score, 10 |
 | `"tdm"` (or `"team_deathmatch"`) | teams 1 and 2 | 2 x `team_size`; slot *i* plays for team 1 + (*i* mod 2) | team 1 are warriors, team 2 magicians | the team's players' scores, 10 |
 | `"dom"` (or `"domination"`) | teams 1 and 2 | as in `"tdm"` | as in `"tdm"` | the team's points, 30 |
-| `"ma"` (or `"monster_attack"`) | team 1, against the monsters | `team_size`, all on team 1 | warriors and magicians by turns | monsters the team killed, 30 |
 | `"ctf"` (or `"capture_the_flag"`) | teams 1 and 2 | as in `"tdm"` | as in `"tdm"` | the flags the team carried home, 3 |
+| `"ma"` (or `"monster_attack"`) | team 1, against the monsters | `team_size`, all on team 1 | warriors and magicians by turns | monsters the team killed, 30 |
 
 **A score** in a duel and in `"tdm"` is the sum of the levels of the players a character killed, each taken at its death. A kill of
 a level 4 player scores 4. A death nobody caused (a

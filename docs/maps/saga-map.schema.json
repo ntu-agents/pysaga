@@ -65,7 +65,7 @@
         "modes": {
           "type": "array",
           "items": {
-            "enum": ["dm", "tdm", "dom", "ma", "ctf"]
+            "enum": ["dm", "tdm", "dom", "ctf", "ma"]
           },
           "minItems": 1
         }

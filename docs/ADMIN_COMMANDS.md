@@ -57,7 +57,7 @@ used by the test harness every day; the others were checked against the code onl
 | `/clear` | `adminlist` or `banlist` | Empties a list |
 | `/reload` | `adminlist`, `banlist` or `maplist` | Reads a list again from its file |
 | `/changemap` | map name | Restarts the round on another map |
-| `/setroundmode` | `dm`, `tdm`, `dom`, `ma` or `ctf` | Mode of the next round |
+| `/setroundmode` | `dm`, `tdm`, `dom`, `ctf` or `ma` | Mode of the next round |
 | `/setteamcount` | 2 to 4 | Team count of the next round |
 | `/setmonsters` | 0 to 16 | How many of the map's monster homes the next round fills |
 | `/setscorelimit` | 0 to 10000 | A score that ends the next round sooner than its clock; 0, the default, none |

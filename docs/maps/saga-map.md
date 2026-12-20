@@ -49,7 +49,7 @@ reached.
 | `description`, `author` | optional | free text |
 | `size` | required | `[width, height]` in cells |
 | `tileset` | optional | how the map is drawn; default `"outdoor"` |
-| `rules` | optional | `teams`: `[fewest, most]` (2 to 4), or one number; `modes`: any of `dm`, `tdm`, `dom`, `ma` (Monster Attack: needs a monster home) and `ctf` (capture the flag: needs a flag for every team). Default `[2, 4]` and `dm`, `tdm`, `dom` |
+| `rules` | optional | `teams`: `[fewest, most]` (2 to 4), or one number; `modes`: any of `dm`, `tdm`, `dom`, `ctf` (capture the flag: needs a flag for every team) and `ma` (Monster Attack: needs a monster home). Default `[2, 4]` and `dm`, `tdm`, `dom` |
 | `terrain` | optional | `fill` (default: the catalogue's first kind) and `layers` |
 | `objects` | optional | what stands on the terrain |
 | `points` | required | where players spawn, capture, shop, bounce and teleport |
