@@ -52,7 +52,7 @@ def _one_episode(path, episode):
 
 
 def make(clips, out, size=(1280, 720), fps=30, sound=True, intro=True, end=True, names=False, fade=0.6,
-         limit=LIMIT, crf=CRF, client=None, say=print):
+         limit=LIMIT, crf=CRF, weather=None, client=None, say=print):
     """The video `out` (an MP4) of the clips, in order.
 
     size   the video's (width, height): the cut of the game's 900 x 600 round it shows is size divided
@@ -68,14 +68,17 @@ def make(clips, out, size=(1280, 720), fps=30, sound=True, intro=True, end=True,
     crf    the picture's quality, x264's constant rate factor, 0 to 51: lower is better and larger
            (18 looks the same as the game; 23, the default, about two thirds of its size; 28 about
            half again)
+    weather  the weather over the map: "round", as a player saw it in that round, or one kind held
+           ("cloudy", "fog", "rain", "thunder", "snow"); None: none
     client the game's client jar to film with (installed: the one python -m pysaga.fetch_client fetched)
 
     Returns a dict: the path, the size, frames, seconds, and each clip's episode, follower and window
     in decisions, with a note where its hash could not be confirmed."""
     from pysaga.env import SagaEnv
-    from pysaga.frames import GameLook, Render
+    from pysaga.frames import GameLook, Render, weather_name
     from pysaga.replay import options
 
+    weather_name(weather)   # refused before any episode is played
     clips = [c if isinstance(c, Clip) else Clip(**c) for c in clips]
     if not clips:
         raise ValueError("a video of no clips")
@@ -149,7 +152,7 @@ def make(clips, out, size=(1280, 720), fps=30, sound=True, intro=True, end=True,
         for k, (c, (a, b), note) in enumerate(plans):
             first, final = k == 0, k == len(plans) - 1
             env = SagaEnv(**options(c.replay, c.episode))
-            look = GameLook(env, client=client)
+            look = GameLook(env, client=client, weather=weather)
             try:
                 film = look.film(_one_episode(c.replay, c.episode), a, b, fps, learner=c.follow, names=names, sound=sound,
                                  caption=c.caption, marks=c.marks, intro=intro and first, outro=end and final, card=out_size, scale=scale,

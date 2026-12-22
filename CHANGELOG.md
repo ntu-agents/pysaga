@@ -3,6 +3,33 @@
 What changed in each version of pySaga, newest first. A version's number is the game's
 it simulates.
 
+## 0.3.2684 (2026-12-22)
+
+### Added
+
+- `weather`, one kind of weather over the game's own frames (`image=dict(look="game", weather="snow")`)
+  and over videos (`--weather`), which can show the round's own weather too. Neither has any by default.
+
+### Fixed
+
+- The game's own frames show the map's points: spawn flags, capture points, shops and teleports.
+
+### Compatibility
+
+- The game's own frames and videos need the client of this release or later (`python -m pysaga.fetch_client`).
+
+| | 0.3.2684 | 0.3.2600 |
+| --- | --- | --- |
+| Rules | 9 | 9 |
+| State schema | 4 | 4 |
+| Action space | 1 | 1 |
+| Observation layout | 8edaf1354cb4 | 8edaf1354cb4 |
+| Observation function | 4 | 4 |
+| Content tables | 7712db7920dc | 7712db7920dc |
+| Built-in bots | 2 | 2 |
+
+Its simulation is the game's 0.3.2684.
+
 ## 0.3.2600 (2026-12-19)
 
 ### Added

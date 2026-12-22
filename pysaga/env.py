@@ -23,7 +23,7 @@ from . import bridge
 #: Accepted values for `mode`, with the aliases each one answers to.
 #:
 #: The modes are the game's (saga.map.Modes, read through the JVM by _scenario):
-#: a mode's short name (dm, tdm, dom, ma, ...) or its long one, with an underscore
+#: a mode's short name (dm, tdm, dom, ctf, ma) or its long one, with an underscore
 #: where it reads better (team_deathmatch, monster_attack), and "duel" for dm.
 #: No second list is kept here, so the names accepted cannot drift from the game's.
 MODES = ("duel", "a mode's short or long name: saga.map.Modes")

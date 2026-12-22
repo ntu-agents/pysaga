@@ -99,6 +99,7 @@ def play(obs):
 | `size` | the size of the image handed out, scaled by the nearest pixel, and the view's own size by default |
 | `every` | keeps a frame every that many decisions between two questions, handed over with the next question; by default only the question's own frame is kept |
 | `hud` | `True` lays the character's own HUD over the view, as a player's window shows it (game look only; below); `False` by default |
+| `weather` | one kind of weather drawn over the view, `"cloudy"`, `"fog"`, `"rain"`, `"thunder"` or `"snow"` (game look only; below); `None`, no weather, by default |
 
 `obs.image` is the frame of the observation's tick, a numpy array (height, width, 3) of bytes.
 `obs.frames` lists `(tick, image)` for every frame kept since the character's last question,
@@ -170,6 +171,14 @@ that ability's cooldown still to run. The HUD shows only the character's own sta
 observation holds already, namely its ability bar, its selection, its cooldown and its status bars. It never shows the
 chat, open windows or marks of players out of view. A view too small to hold the HUD whole is
 refused when the first frame is drawn, with the least size it needs. The plain look takes no HUD.
+
+**Weather.** Weather passes over the maps in a player's window. It is a picture alone and changes
+nothing in the game. A frame has none unless it is asked for. With `image=dict(look="game", weather="snow")`,
+every frame has that one kind over it, on any map, so a model can be tried on pictures that differ in
+nothing else. The names and the HUD stand over it, and the observation does not say it. The same state
+still gives the same image. The weather a player saw in a round cannot be asked for here, since it
+follows the round's seed, which no observation holds. A video can show it (`weather`, in the quickstart's
+video options).
 
 A pysaga and a client fit when they agree on the game's state and its content (the numbers that
 choose every picture), and they need not be of one release. Where they do not fit, the client

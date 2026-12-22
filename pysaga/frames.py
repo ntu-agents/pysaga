@@ -236,6 +236,15 @@ class PlainLook(object):
         return img[rows][:, cols]
 
 
+def weather_name(weather):
+    """A weather option as the render stream names it: "" for None. Which names there are is the client's."""
+    if weather is None:
+        return ""
+    if not isinstance(weather, str) or not weather:
+        raise ValueError("weather %r: a kind's name, as \"snow\", or None" % (weather,))
+    return weather
+
+
 class GameLook(object):
     """Draws the game's own frames of an environment's agents: its pictures, drawn by a render child
     of the game client (saga.render.Render) from the state the agent observes, so a frame shows nothing
@@ -253,6 +262,10 @@ class GameLook(object):
     hud    True: the agent's own HUD laid over the view, as a player's window draws it at its edges
            (its ability bar, its health, strength and intelligence, the menu of windows); a view too
            small to hold it whole is refused by the child, by name, at the first frame
+    weather  one kind of weather drawn over the map ("cloudy", "fog", "rain", "thunder", "snow"), a
+           picture alone; None: none. A film may name "round" too, the weather its round had, which
+           follows the round's seed: a frame of an agent, which never observes the seed, refuses it.
+           A name there is not is refused by the child, by name, at the first frame
 
     frame(agent, request) -> numpy uint8 array (height, width, 3), request a frame's request's bytes
     (ModelPlay.request).
@@ -264,10 +277,11 @@ class GameLook(object):
     #: The render child's heap at most (-Xmx).
     HEAP = "384m"
 
-    def __init__(self, env, view=VIEW, size=None, client=None, hud=False):
+    def __init__(self, env, view=VIEW, size=None, client=None, hud=False, weather=None):
         from . import bridge
         self.env = env
         self.hud = bool(hud)
+        self.weather = weather_name(weather)
         jp = env._jpype
         self._jp = jp
         self._jenv = env._env
@@ -381,7 +395,7 @@ class GameLook(object):
         os.close(log[0])
         cap = int(self._jenv.world().state().capacity)
         render = Render(cmd, cwd, log[1], self._schema, self._content, self._catalog, self._version, cap, text,
-                        hud=self.hud, view=self.view, dynamics=self._dynamics, bots=self._bots)
+                        hud=self.hud, view=self.view, weather=self.weather, dynamics=self._dynamics, bots=self._bots)
         if self._home is not None:
             with open(os.path.join(self._home, RENDERHOME), "a", encoding="utf-8", newline="\n") as f:
                 f.write("child %d\n" % render.child.pid)
@@ -438,7 +452,7 @@ class Render(object):
     the environment's text, then frame(request) per frame, or film(...) once, the child's last."""
 
     #: The render stream's first words, the client's own.
-    MAGIC = "saga-render 5"
+    MAGIC = "saga-render 6"
 
     #: A request's kind, its first byte: a frame, or a film.
     ASK_FRAME, ASK_FILM = 0, 1
@@ -450,7 +464,7 @@ class Render(object):
     CARD_INTRO, CARD_END = 0, 1
 
     def __init__(self, cmd, cwd, log, schema, content, catalog, version, capacity, text, bound=None,
-                 hud=False, view=VIEW, *, dynamics, bots):
+                 hud=False, view=VIEW, weather="", *, dynamics, bots):
         # The simulation's dynamics and the bots' version, which the client refuses unless they are
         # its own, have no default: a caller that left them out was refused at its first frame.
         from .children import BOUND, Child
@@ -460,7 +474,8 @@ class Render(object):
         try:
             self.child.write(_utf(self.MAGIC) + _pack(schema) + _utf(content) + _utf(catalog)
                              + _pack(dynamics) + _pack(bots) + _utf(version)
-                             + (b"\x01" if self.hud else b"\x00") + _pack(self.view[0]) + _pack(self.view[1]))
+                             + (b"\x01" if self.hud else b"\x00") + _pack(self.view[0]) + _pack(self.view[1])
+                             + _utf(weather))
             # The child's first words, compared as they are read: a client with no render (one from
             # before it, fetched by --version) starts as a game and prints, and nothing it prints is
             # read as a handshake

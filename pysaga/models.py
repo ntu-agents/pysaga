@@ -127,6 +127,8 @@ class ModelEnv(object):
              over with the next one (Observation.frames); None keeps none but the question's own
       hud    True (the game look alone): the agent's own HUD over its view, as a player's window
              shows it (pysaga.frames.GameLook); False by default
+      weather  one kind of weather drawn over the view (the game look alone): "cloudy", "fog", "rain",
+             "thunder" or "snow"; None by default, no weather
     """
 
     def __init__(self, fallback="continue", image=None, **options):
@@ -269,10 +271,10 @@ def _image(env, image):
     if image is None:
         return None, 0
     if not isinstance(image, dict):
-        raise ValueError("image is a dict (look, view, size, every, hud), not %r" % (image,))
-    unknown = sorted(set(image) - {"look", "view", "size", "every", "hud"})
+        raise ValueError("image is a dict (look, view, size, every, hud, weather), not %r" % (image,))
+    unknown = sorted(set(image) - {"look", "view", "size", "every", "hud", "weather"})
     if unknown:
-        raise ValueError("image has no option %s: look, view, size, every, hud" % ", ".join(unknown))
+        raise ValueError("image has no option %s: look, view, size, every, hud, weather" % ", ".join(unknown))
     look = image.get("look", "plain")
     if look not in ("plain", "game"):
         raise ValueError("image look %r: plain or game" % (look,))
@@ -284,9 +286,12 @@ def _image(env, image):
         raise ValueError("image hud %r: True or False" % (hud,))
     if hud and look != "game":
         raise ValueError("image hud: the game look's alone (look=\"game\"); the plain look draws no HUD")
+    weather = image.get("weather")
+    if weather is not None and look != "game":
+        raise ValueError("image weather: the game look's alone (look=\"game\"); the plain look draws none")
     if look == "plain":
         return PlainLook(env, image.get("view", VIEW), image.get("size")), (0 if every is None else int(every))
-    return GameLook(env, image.get("view", VIEW), image.get("size"), hud=hud), (0 if every is None else int(every))
+    return GameLook(env, image.get("view", VIEW), image.get("size"), hud=hud, weather=weather), (0 if every is None else int(every))
 
 
 class Agent(object):

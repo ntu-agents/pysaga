@@ -256,6 +256,7 @@ that list as `"clips"` and the options below.
 | `fade` | `0.6` | The crossfade between clips, in seconds; `0` cuts. |
 | `limit` | `600` | The longest video made, in seconds; `None` (`--no-limit`) for no bound. |
 | `crf` | `23` | The picture's quality, 0 to 51: lower is better and larger. `18` looks the same as the game at about one and a half times the size; `28` about two thirds of the default's. `--crf 28` |
+| `weather` | none | The weather over the map: `"round"`, as a player saw it in that round, or one kind held throughout, `"cloudy"`, `"fog"`, `"rain"`, `"thunder"` or `"snow"`. Rain and thunder are heard too. `--weather round` |
 | `client` | the fetched one | The game's client jar to film with. |
 
 A clip's options: `replay`, `episode` (0 first), `follow` (the learner's number, 0 first),
