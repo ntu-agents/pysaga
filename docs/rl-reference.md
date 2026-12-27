@@ -1286,9 +1286,26 @@ was trained:
 
 ## 10. Versions
 
-Each release's RL package, its game client (on the game's
-[downloads repository](https://github.com/saga-online/saga-online-client/releases), the release of the same version) and the servers are
-built from one version, named in `PUBLISHED.txt`. A replay file reproduces its recorded hash only with the version that
+A version has three numbers, as in `0.3.2684`:
+
+| Number | Rises when |
+| --- | --- |
+| First (`0`) | the project reaches a major milestone |
+| Middle (`3`) | the simulation changes: the rules, the balance, the abilities and items, the observations, the actions, the built-in bots, the generated maps, or an episode's start, rewards or ending |
+| Last (`2684`) | anything in the project changes, including parts outside pySaga. It is a build number, and a large jump does not mean a large change |
+
+While the middle number stays the same, a trained policy plays the same game. When it rises,
+measure the policy again. The Compatibility table in the [changelog](../CHANGELOG.md) shows what
+changed. This holds from `0.3.2684` on.
+
+The middle number does not rise for a changed map of the game or for a correction of the
+[JAX version](jax.md). The changelog lists these.
+
+pySaga and the game (its client is on the
+[downloads repository](https://github.com/saga-online/saga-online-client/releases)) share this
+numbering. Their releases can differ in the last number.
+
+A replay file reproduces its recorded hash only with the version that
 recorded it. A policy file trained on an older version refuses to load when the
 observation layout has changed since, and names the field that differs. A policy trained in
 the macro action space records it, its masks and interrupts in its file and plays by them;

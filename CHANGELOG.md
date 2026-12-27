@@ -1,7 +1,39 @@
 # Changelog
 
-What changed in each version of pySaga, newest first. A version's number is the game's
-it simulates.
+What changed in each version of pySaga, newest first. A higher middle number
+means that the simulation changed. The last number is a build number.
+
+## 0.3.2713 (2026-12-27)
+
+### Changed
+
+- The middle number of a version is the simulation's, from 0.3.2684 on. It rises when the rules, the
+  balance constants, the content tables, the observations, the actions, the built-in bots, the
+  generated maps, or an episode's start, rewards or ending have changed. A changed map of the game,
+  or a correction of the JAX environments to the game, does not raise it and is listed here.
+
+### Fixed
+
+- An episode with monsters no longer ends with an error when a monster chooses a new target on two
+  ticks in a row. The JAX environments were not affected.
+
+### Compatibility
+
+| | 0.3.2713 | 0.3.2684 |
+| --- | --- | --- |
+| Rules | 9 | 9 |
+| State schema | 4 | 4 |
+| Action space | 1 | 1 |
+| Macro action space | 1 | 1 |
+| Observation layout | 8edaf1354cb4 | 8edaf1354cb4 |
+| Observation function | 4 | 4 |
+| Content tables | 7712db7920dc | 7712db7920dc |
+| Balance constants | 9cefc23da9b2 | 9cefc23da9b2 |
+| Built-in bots | 2 | 2 |
+| Map generator | 28 | 28 |
+| Starts, rewards and endings | 1 | 1 |
+
+Its simulation is the game's 0.3.2713.
 
 ## 0.3.2684 (2026-12-22)
 

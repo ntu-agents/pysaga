@@ -1,7 +1,7 @@
 """Fetches the game's client, which the game look (pysaga.frames.GameLook) draws its frames with.
 
-    python -m pysaga.fetch_client                  the latest release
-    python -m pysaga.fetch_client --version 0.3.N  that release
+    python -m pysaga.fetch_client                      the latest release
+    python -m pysaga.fetch_client --version <version>  that release
 
 The jar comes from the game's downloads repository's releases, over HTTPS, into pysaga's own
 folder (client_jar() names it), and is written whole: to a temporary name first, then renamed, so
@@ -38,7 +38,7 @@ def client_jar():
 
 
 def url_of(version=None):
-    """The client's address: the latest release's, or the release `version`'s (0.3.N)."""
+    """The client's address: the latest release's, or the release `version`'s (as 0.3.2684)."""
     if version is None:
         return "%s/latest/download/%s" % (RELEASES, jar_name())
     v = str(version)
@@ -78,7 +78,7 @@ def fetch(version=None, opener=urllib.request.urlopen, out=None):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="python -m pysaga.fetch_client", description=__doc__.split("\n\n")[0])
-    p.add_argument("--version", help="a release, as 0.3.N (the latest where not given)")
+    p.add_argument("--version", help="a release, as 0.3.2684 (the latest where not given)")
     a = p.parse_args(argv)
     if not bridge.installed():
         print("This pysaga runs from a checkout, whose game look draws with the checkout's own classes: "

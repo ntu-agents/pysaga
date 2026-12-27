@@ -31,6 +31,8 @@ python -m pysaga.demo
 ```
 
 To hear of new releases, open the [pySaga repository](https://github.com/ntu-agents/pysaga) on GitHub and choose Watch, then Custom, then Releases.
+In a version such as `0.3.2684`, the middle number rises when the simulation changes, and a trained
+policy should then be measured again. [Versions](rl-reference.md#10-versions) explains the numbers.
 
 The demo plays an episode with random actions, rewinds it, and prints the build and an
 episode's state hash -- the same number on every computer running that build. The package
@@ -268,7 +270,7 @@ pySaga first plays every episode again and refuses one that does not reach the e
 recorded, as `pysaga.replay` does: a replay made with another version of the game plays a
 different game. Where only the layout of the game's state has changed since, which changes the end
 state's number and not the play, the video is made and says so. Fetch the client of that version (`python -m pysaga.fetch_client --version
-0.3.N`), or record the episodes again. The episodes are filmed without a screen, faster than they
+<version>`), or record the episodes again. The episodes are filmed without a screen, faster than they
 played, and the same files and options make the same video on the same machine.
 
 ## 8. Play against a policy in the game

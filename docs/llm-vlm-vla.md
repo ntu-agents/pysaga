@@ -139,8 +139,8 @@ them. The game's client draws it, in a process of its own beside pysaga. An inst
 needs the client fetched once.
 
 ```
-python -m pysaga.fetch_client                  # the latest release
-python -m pysaga.fetch_client --version 0.3.N  # a release of your choosing
+python -m pysaga.fetch_client                      # the latest release
+python -m pysaga.fetch_client --version <version>  # a release of your choosing
 ```
 
 The client draws only what the character observes. A character it cannot place is left out, a
