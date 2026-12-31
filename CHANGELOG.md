@@ -3,6 +3,138 @@
 What changed in each version of pySaga, newest first. A higher middle number
 means that the simulation changed. The last number is a build number.
 
+## 0.4.3093 (2026-12-31)
+
+### Added
+
+- An agent observes its own economy: its maximum health, strength and intelligence, the experience
+  it still needs, its unspent ability and skill points, its coins, the weapon in hand, what it has
+  learned in each row of its ability tree and what each slot of its bag holds.
+- An agent observes where each shop of the map is, in every mode.
+- The state for a centralised critic holds everything a learner's own block does, and the shops.
+- The JaxMARL environment can be made without the critic's state: `SagaJaxMARL(path, critic=False)`.
+  Its observations then hold no `world_state`.
+- Four stronger built-in bots for the full game, one an element: `full:earth`, `full:fire`,
+  `full:ice` and `full:wind`. They learn abilities, spend their points, heal, and buy and use
+  healing items. They perceive what a human player does (`"screen+minimap"`), whatever the learners
+  perceive. The JAX environment has them too. They leave a protected enemy alone.
+- The same four under the names `play:earth`, `play:fire`, `play:ice` and `play:wind` also go for
+  the points in domination and for the flags in capture the flag. The JAX environment has them too.
+- A player character that comes back to life is protected for 3 seconds: nothing an enemy or a
+  monster does reaches it. The protection ends with the character's first attack, or when it takes
+  a flag.
+- An agent observes who is protected: `guarded`, in its own block, in every other character's block
+  under the status group, and in the state.
+- A tileset may give a ground a further picture for each other ground it lies over (`"over"`), whose edge
+  shows that ground, and may name the grounds a block with a kerb is drawn against (`"against"`).
+- The `observability` mode `"screen"`: a learner perceives whatever stands in the picture a player's screen shows
+  round its character, 900 x 600 pixels, walls or none.
+- The switch `"+minimap"` after any mode but `"full"`: a learner also knows where every living, visible character is
+  and on which side, and where every flag is. `"screen+minimap"` is what a human player perceives.
+- Six new maps: `"Ashring"` (71 x 45 cells), a ring road round a crater of lava; `"Glassmere"` (71 x 51), a
+  frozen lake with a wooded trail on each side; `"Longspan"` (111 x 41), one causeway over a lake;
+  `"Quartermoot"` (81 x 61), four quarters of four elements that play alike, for 2 to 4 teams; `"Deepgate"`
+  (71 x 61), a village and the mine under it, joined by teleports; and `"Millrace"` (75 x 55), a river town
+  whose ring lane has bounce stones that throw a runner clockwise.
+
+### Changed
+
+- A damaging shot holds whoever shoots it still for half its cooldown, 1 to 3 seconds. Before, seven
+  of the shots held for half a second and the others not at all.
+- Earth Aura 1, 2 and 3 take 15, 25 and 35% off a hit (20, 40 and 60% before).
+- Wind Draft's pull and Wind Pressure's push move their target as fast in every direction. Along a
+  diagonal they were 1.41 times as fast. Several at once move it by the mean of their directions.
+- Wind Draft 1 and 2 pull 50 pixels a second (33 and 66 before).
+- Shockwave 1, 2 and 3 do 0.5 times Focus damage besides their throw, and have a cooldown of 4 seconds
+  (no damage and 3 seconds before).
+- Ball Lightning has a cooldown of 5 seconds, holds its caster for 2.5 and flies 60 pixels a second (6,
+  3 and 53.3 before).
+- Explosion 1, 2 and 3 have a cooldown of 2, 2.5 and 3 seconds (1.25, 1.75 and 2.25 before).
+- Earthquake 1, 2 and 3 do 1.35, 1.75 and 2.2 times Focus damage a hit (1.5, 2 and 2.5 before) and have
+  a cooldown of 4, 4.5 and 5 seconds (3.75, 4.25 and 4.75 before).
+- Fire Run 1 and 2 have a cooldown of 2 seconds (6 before), and a second one cannot be cast while the
+  caster's last one runs. Before, several added up.
+- Fire 3 does 2.75 times Focus damage (3 before).
+- The built-in bots that attack look for their target where it will stand a step ahead when they
+  strike. They did so only when their decisions took effect later.
+- Life, Power and Focus Spring (warrior) and Drain (magician) are one ability each, the third of
+  their row: the former second, which lasts 10 seconds. It asks 16 of the character's own stat and
+  12 of the other (18 and 14 before), and Life Spring and Life Drain have a cooldown of 6 seconds
+  (5.75 before). The former first of each, 5 seconds long, is
+  gone. No row of the ability tree holds more than three abilities, so a fourth tier's `spell:`
+  flag stays 0. The actions and the observation keep their size.
+- A dataset made of recorded play holds what a human player perceives (`"screen+minimap"`) unless
+  `--observability` says otherwise, and `pysaga.offline` collects, exports and evaluates with the same
+  default (`"los"` before).
+- Every built-in bot and every walking macro action steps on a bounce tile or a teleport only where no
+  other way leads to its target. The bots no longer kill themselves on Longreach's bounce tiles, and
+  they cross Riftholm's teleports.
+- A built-in bot and a walking macro action keep the direction they walk in while it lies on a shortest
+  way to their target. Before, a bot changed between two directions at nearly every decision.
+- A monster keeps its direction in the same way.
+- An attacking bot, and a macro action that attacks or helps a character, reaches one that only a
+  teleport leads to.
+- The `flag` bot, in a round that is not capture the flag on a map that has flags, no longer runs
+  to the other team's flag.
+- Chain Explosion and Passage hold their caster still for as long as they run, as in the game. Before,
+  an agent could walk through them, while a person at the keyboard stood.
+- Chain Explosion goes out from where it was cast. Before, its flames moved with a caster that was
+  thrown or pulled.
+- An ability that holds its caster while it runs lets it move on the first tick after it ends, one
+  tick sooner for Explosion, Earthquake and Frost Nova.
+- The own block has 309 numbers (215 before), another character's 76 (74 before), and an observation
+  of a duel 484 (388 before). The state has 175 numbers a character (97 before). Every earlier field keeps its name and its meaning,
+  and its place in the vector may have moved: read a field by its name.
+- What an agent perceives of who a character is has two parts, each a reveal group with its own flag: `side`
+  (`same-team` and `npc`) with `known:side`, and `figure` (the type, the element and `mega`) with
+  `known:figure`. The flag `known:identity` is gone, and the word `identity` in an `observability`
+  still names both.
+- The observation function is number 7. A policy exported for number 4 is refused, and
+  `neural:<file>:lenient` plays it by the fields' names. Recorded rounds are converted again to
+  hold the new fields.
+- An environment refuses a map with more than eight shops.
+- A picture or a video asked with cloudy weather shows fewer clouds.
+- The JAX version takes less time a step on a GPU than in 0.3.2713. On one RTX PRO 6000 with 4,096
+  worlds, a duel takes a third less, and so does a team deathmatch of three against three with
+  built-in bots. Capture the flag of two against two with macro actions takes 22% less with 256
+  worlds, and about the same as before with 4,096 or more.
+
+### Fixed
+
+- A rendered frame of a stunned or rooted character no longer depends on the frame drawn before it.
+
+### Compatibility
+
+This is the first release of the simulation 0.4. Since 0.3.2713 the rules, the state, the observation,
+the content tables, the balance constants and the built-in bots changed, and so did one default of
+pySaga's, a dataset's `observability`. The two action spaces and the map generator did not.
+
+- Trained policies: a policy exported from an earlier release is refused, and `neural:<file>:lenient`
+  plays it by the fields' names. It then plays a game whose rules, abilities and bots differ from the
+  ones it was trained on.
+- Results: a result measured against a built-in bot before differs, since every bot walks and fights
+  otherwise.
+- Datasets: recorded rounds are converted again, and a dataset made without `--observability` holds
+  what a human player perceives.
+- Replays: a replay file of an earlier release is not expected to reach its hash. pySaga and the client
+  of one release go together, as always.
+
+| | 0.4.3093 | 0.3.2713 |
+| --- | --- | --- |
+| Rules | **12** (changed) | 9 |
+| State schema | **5** (changed) | 4 |
+| Action space | 1 | 1 |
+| Macro action space | 1 | 1 |
+| Observation layout | **12077751d7e3** (changed) | 8edaf1354cb4 |
+| Observation function | **7** (changed) | 4 |
+| Content tables | **93d39ce01d5e** (changed) | 7712db7920dc |
+| Balance constants | **bab797804f27** (changed) | 9cefc23da9b2 |
+| Built-in bots | **6** (changed) | 2 |
+| Map generator | 28 | 28 |
+| Starts, rewards and endings | **2** (changed) | 1 |
+
+Its simulation is the game's 0.4.3093.
+
 ## 0.3.2713 (2026-12-27)
 
 ### Changed

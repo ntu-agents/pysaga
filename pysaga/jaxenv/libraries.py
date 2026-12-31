@@ -27,7 +27,8 @@ def key_of(low, high):
     return jnp.stack([jnp.asarray(high).astype(jnp.uint32), jnp.asarray(low).astype(jnp.uint32)], axis=-1)
 
 
-def split(export, hit_chunk=None):
+def split(export, hit_chunk=None, critic=True):
     """The one world's static part and data from an export, a path or a core.Export. hit_chunk:
-    the hits the step reduces at a time, the package's own where not given; it changes no result."""
-    return env.split(export if isinstance(export, core.Export) else core.Export(export), hit_chunk=hit_chunk)
+    the hits the step reduces at a time, the package's own where not given; it changes no result.
+    critic: whether the critic's state is made and handed (env.split's)."""
+    return env.split(export if isinstance(export, core.Export) else core.Export(export), hit_chunk=hit_chunk, critic=critic)

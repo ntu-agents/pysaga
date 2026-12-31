@@ -70,10 +70,14 @@ def in_melee_box(w, facing, dx, dy):
 
 # --- the straight way -------------------------------------------------------------------------------
 
-def samples(w):
-    """The most samples a straight walk between two points of the map takes (NavField.Walk.steps):
-    the map's longer side, less one, over a quarter block, and the end: the side's quarter blocks."""
-    return len(range(0, max(maps.most(w)) * 2 ** w.shift, 2 ** (w.shift - 2)))
+def samples(w, length=None):
+    """The most samples a straight walk takes (NavField.Walk.steps): of one no longer than `length`
+    pixels along either axis (static, the walk's own length where its caller knows it), its quarter
+    blocks and the end; with none, of one between any two points of the map, whose longest is its
+    longer side less one."""
+    if length is None:
+        length = max(maps.most(w)) * 2 ** w.shift - 1
+    return len(range(0, length + 1, 2 ** (w.shift - 2)))
 
 
 def _walked(w, x0, y0, x1, y1, most):
@@ -90,28 +94,32 @@ def _walked(w, x0, y0, x1, y1, most):
     return i, n, x, y, px, py, cornered
 
 
-def clear(w, d, x0, y0, x1, y1):
+def clear(w, d, x0, y0, x1, y1, length=None):
     """Whether every block a straight walk from (x0, y0) to (x1, y1) passes through can be stood on:
     the segment followed at a quarter block's step, the start left out and the end in, and a step
     that changes both the block's column and its row tested on the two blocks beside it too. The
     walker stands on the map, as every character does; a walk longer than any between two points of
     it (samples) then ends beyond its edge, where nothing can be stood on, so it is not clear, as
-    the game's own walk of every sample finds."""
-    i, n, x, y, px, py, cornered = _walked(w, x0, y0, x1, y1, samples(w))
+    the game's own walk of every sample finds. A caller that knows how long its walk is says so
+    (length, static): the same answer from its samples alone, and never clear for one that takes more."""
+    most = samples(w, length)
+    i, n, x, y, px, py, cornered = _walked(w, x0, y0, x1, y1, most)
     ok = steps.walkable(w, d, x, y) & (~cornered | (steps.walkable(w, d, x, py) & steps.walkable(w, d, px, y)))
-    return jnp.all(ok | (i > n), axis=-1) & (n[..., 0] <= samples(w))
+    return jnp.all(ok | (i > n), axis=-1) & (n[..., 0] <= most)
 
 
-def clear_safe(w, d, x0, y0, x1, y1):
+def clear_safe(w, d, x0, y0, x1, y1, length=None):
     """Whether a straight walk from (x0, y0) to (x1, y1) passes only ground that can be stood on and
     fires nothing (SafeRoute.clear): clear, and no sample on a bounce or teleport tile but in the
-    end's own block, nor a corner's two blocks beside on one."""
-    i, n, x, y, px, py, cornered = _walked(w, x0, y0, x1, y1, samples(w))
+    end's own block, nor a corner's two blocks beside on one. length as clear's."""
+    if not maps.pads(d):
+        return clear(w, d, x0, y0, x1, y1, length)
+    i, n, x, y, px, py, cornered = _walked(w, x0, y0, x1, y1, samples(w, length))
     tx = maps.block(w, jnp.asarray(x1, I32)[..., None])
     ty = maps.block(w, jnp.asarray(y1, I32)[..., None])
     end = (maps.block(w, x) == tx) & (maps.block(w, y) == ty)
     fires = (~end & steps.trigger(w, d, x, y)) | (cornered & (steps.trigger(w, d, x, py) | steps.trigger(w, d, px, y)))
-    return clear(w, d, x0, y0, x1, y1) & jnp.all(~fires | (i > n), axis=-1)
+    return clear(w, d, x0, y0, x1, y1, length) & jnp.all(~fires | (i > n), axis=-1)
 
 
 # --- the route --------------------------------------------------------------------------------------
@@ -124,13 +132,25 @@ def _target_block(w, d, tx, ty):
     return gx, gy, maps.flags(w, d, ("walk",), gx, gy)[0]
 
 
+def joined(w, d, start, end):
+    """Whether a walkable route leads from block `start` to block `end`, each (bx, by): the two in one
+    part. The one form of the game's two reaches (Steering.reachable, Goals.reaches), which hand it the
+    walker's block each by its own rule: as it stands, past the map's edge too, or held onto the map.
+
+    The game asks the straight walk (clear) beside the route. A clear walk from a block that can be
+    walked on ends in that block's part (notes/jax-bots.md, *A clear walk stays in its part*), so the
+    parts alone are the game's answer for a walker on the ground, which every present character is:
+    the export is refused where one could be placed off it (core.ground_faults), and world_test holds
+    the game's own states to it (on_ground). For a walker in a wall they are not."""
+    part = maps.nav_part(w, d, *start)
+    return (part >= 0) & (part == maps.nav_part(w, d, *end))
+
+
 def reachable(w, d, x, y, tx, ty):
-    """Whether a walker at (x, y) can walk to (tx, ty) at all: straight (clear), or by a walkable
-    route, its block in the target block's part."""
-    bx, by = maps.block(w, x), maps.block(w, y)
-    part = maps.nav_part(w, d, bx, by)
-    gx, gy, _ = _target_block(w, d, tx, ty)   # an unwalkable target's part is -1: none joins it
-    return clear(w, d, x, y, tx, ty) | ((part >= 0) & (part == maps.nav_part(w, d, gx, gy)))
+    """Whether a walker at (x, y) can walk to (tx, ty) at all (Steering.reachable), by joined: the walker's
+    block as it stands, the target's held onto the map (_target_block; one that cannot be walked on is
+    in no part, so none joins it)."""
+    return joined(w, d, (maps.block(w, x), maps.block(w, y)), _target_block(w, d, tx, ty)[:2])
 
 
 #: A block's four neighbours in the order the walking tables number them, NavField's and SafeRoute's
@@ -176,6 +196,12 @@ def next_point(w, d, x, y, tx, ty):
     return found, jnp.where(at, tx, nx), jnp.where(at, ty, ny)
 
 
+def travel(w, ux, uy, reach):
+    """How far a walk of `reach` px goes on each axis it moves on in the direction (ux, uy)
+    (Steering.travel): a diagonal's part of it as the world moves one, rounded up, never short."""
+    return jnp.where((ux != 0) & (uy != 0), steps.pixel_up(w, reach * w.settings["diagNum"]), reach)
+
+
 def follow(w, x, y, nx, ny, reach):
     """The step toward a route's next point (nx, ny) that lands, held for `reach` pixels, in the
     walker's own block or the next point's (Steering.follow): the step toward the point where it
@@ -188,22 +214,25 @@ def follow(w, x, y, nx, ny, reach):
     direction = jnp.clip(s - w("Actions.MOVE_FIRST"), 0, len(pairs) - 1)
     ux = jnp.asarray([p[0] for p in pairs], I32)[direction]
     uy = jnp.asarray([p[1] for p in pairs], I32)[direction]
-    st = w.settings
-    r = jnp.where((ux != 0) & (uy != 0), steps.pixel_up(w, reach * st["diagNum"]), reach)
+    r = travel(w, ux, uy, reach)
     lx, ly = maps.block(w, x + ux * r), maps.block(w, y + uy * r)
     keeps = (reach <= 0) | (s == w("Actions.STOP")) | ((gx == bx) & (gy == by)) \
         | ((lx == bx) & (ly == by)) | ((lx == gx) & (ly == gy))
     return jnp.where(keeps, s, step(w, gx - bx, gy - by))
 
 
-def walk(w, d, x, y, tx, ty, reach):
-    """The move that takes a walker at (x, y) toward (tx, ty) (Steering.walk): straight while the way
-    is clear, else toward the route's next point (follow), straight where there is no route. `reach`
-    is how far the step holds before the walker decides again."""
+def as_monster(w, d, x, y, going, tx, ty, reach):
+    """A monster's move from (x, y) toward (tx, ty), which takes a bounce or teleport tile for ground
+    (Steering.walkAsMonster): straight while the way is clear, on in the direction it goes (`going`)
+    as walk is (_direct), else toward the route's next point (follow), straight where there is no
+    route. `reach` is how far the step holds before the walker decides again. Who may walk so is
+    check_jaxenv's WALK_CALLERS."""
+    x, y, going, tx, ty, reach = jnp.broadcast_arrays(*(jnp.asarray(v, I32) for v in (x, y, going, tx, ty, reach)))
     straight = step(w, tx - x, ty - y)
+    taken, direct = _direct(w, d, x, y, going, tx, ty, straight, reach, minds=False)
     found, nx, ny = next_point(w, d, x, y, tx, ty)
     routed = jnp.where(found, follow(w, x, y, nx, ny, reach), straight)
-    return jnp.where((straight == w("Actions.STOP")) | clear(w, d, x, y, tx, ty), straight, routed)
+    return jnp.where(straight == w("Actions.STOP"), straight, jnp.where(taken, direct, routed))
 
 
 def back_off(w, d, x, y, dx, dy):
@@ -258,16 +287,82 @@ def next_safe(w, d, x, y, tx, ty):
     return found, jnp.where(at, tx, nx), jnp.where(at, ty, ny)
 
 
-def walk_safe(w, d, x, y, tx, ty, reach):
-    """The move that takes a walker at (x, y) toward (tx, ty) round bounce and teleport tiles
-    (Steering.walkSafe): straight while the way is clear and fires nothing, else toward the safe
-    route's next point (follow), else as walk goes where the safe route finds no way. Toward a
-    target block that can be walked on alone, as next_safe: the game routes toward any block, and
-    the tables hold a row a walkable target (GoTo, the one caller, walks to a point snap found)."""
+def longest_step(w):
+    """The most pixels a walker goes before its host decides again, static: at the fastest anyone
+    walks, for the longer of the two hosts' decisions, the environment's and a goal's run's. No view
+    says more: whatever speed a character has, a walk is held to walkSpeedMax as it is stepped."""
+    st = w.settings
+    ticks = max(w.scenario["frameSkip"], w("GoalRun.EVERY"))
+    return len(range(0, ticks * st["walkSpeedMax"] * st["tickMillis"], 1000))
+
+
+def keeps(w, going, dx, dy, reach):
+    """Whether a walker that goes `going` keeps to it for a point (dx, dy) away (Steering.keeps): it is
+    one of the two directions of the way there, the diagonal for the shorter of the two sides or
+    the longer side's axis for what that has more, and its part is at least the step's travel. Every
+    step so kept lies on a shortest way. A walker that stands (Directions.NONE) keeps none."""
+    ux, uy = _unit(w, going)
+    ax, ay, sx, sy = jmath.absolute(dx), jmath.absolute(dy), jnp.sign(dx), jnp.sign(dy)
+    diagonal = (ux != 0) & (uy != 0)
+    toward = (ux == jnp.where(diagonal | (ax > ay), sx, 0)) & (uy == jnp.where(diagonal | (ay > ax), sy, 0))
+    part = jnp.where(diagonal, jnp.minimum(ax, ay), jmath.absolute(ax - ay))
+    return ((ux != 0) | (uy != 0)) & toward & (part >= travel(w, ux, uy, reach))
+
+
+def _unit(w, direction):
+    """A direction's step, (0, 0) for none."""
+    pairs, _ = steps.directions(w)
+    ux, uy = (jnp.asarray([p[k] for p in pairs] + [0], I32) for k in (0, 1))
+    k = jnp.where((direction >= 0) & (direction < len(pairs)), direction, len(pairs))
+    return ux[k], uy[k]
+
+
+def _opens(w, d, x, y, direction, tx, ty, reach, minds):
+    """Whether a step in a direction, held for `reach` px, is itself clear (Steering.opens): it ends
+    on ground that can be stood on, passes no other, and for a walker that minds them (static) touches
+    no tile that throws or carries it off but in the point's own block. reach is at most
+    longest_step's; past it the answer is no, never a yes for ground unseen (clear's length)."""
+    ux, uy = _unit(w, direction)
+    r = travel(w, ux, uy, reach)
+    lx, ly = x + ux * r, y + uy * r
+    ok = (clear_safe if minds else clear)(w, d, x, y, lx, ly, length=longest_step(w))
+    if not minds or not maps.pads(d):
+        return ok
+    end = (maps.block(w, lx) == maps.block(w, tx)) & (maps.block(w, ly) == maps.block(w, ty))
+    return ok & (end | ~steps.trigger(w, d, lx, ly))
+
+
+def _direct(w, d, x, y, going, tx, ty, straight, reach, minds):
+    """The straight part of either walk (Steering.direct): whether the way is clear and one of its two
+    directions may be taken, and the move, the one the walker goes in where it keeps it (keeps) and
+    else the nearest (`straight`), each only where its own step is clear (_opens). minds, static:
+    whether a tile that throws or carries the walker off shuts the way."""
+    # The two directions of a straight way, side by side: the kept one and the nearest
+    ways = jnp.stack([going, straight - w("Actions.MOVE_FIRST")], axis=-1)
+    opened = _opens(w, d, *(v[..., None] for v in (x, y)), ways, *(v[..., None] for v in (tx, ty, reach)), minds)
+    kept = keeps(w, going, tx - x, ty - y, reach) & opened[..., 0]
+    taken = (clear_safe if minds else clear)(w, d, x, y, tx, ty) & (kept | opened[..., 1])
+    return taken, jnp.where(kept, _move(w, going), straight)
+
+
+def walk(w, d, x, y, going, tx, ty, reach):
+    """The move that takes a walker at (x, y) toward (tx, ty) round bounce and teleport tiles, the
+    one walk of the bots and the goals (Steering.walk), asked by goals.go alone. While the way is clear
+    and fires nothing it is straight: on in the direction it goes (`going`) while that part of the way
+    lasts (keeps), else in the nearest, each only where its own step is clear (_opens). Otherwise it is
+    toward the safe route's next point (follow), which leads through teleports only where no plain way
+    does, else as a monster goes. Toward a target block that can be walked on alone, as next_safe."""
+    x, y, going, tx, ty, reach = jnp.broadcast_arrays(*(jnp.asarray(v, I32) for v in (x, y, going, tx, ty, reach)))
     straight = step(w, tx - x, ty - y)
-    found, nx, ny = next_safe(w, d, x, y, tx, ty)
-    routed = jnp.where(found, follow(w, x, y, nx, ny, reach), walk(w, d, x, y, tx, ty, reach))
-    return jnp.where((straight == w("Actions.STOP")) | clear_safe(w, d, x, y, tx, ty), straight, routed)
+    taken, direct = _direct(w, d, x, y, going, tx, ty, straight, reach, minds=True)
+    if maps.pads(d):
+        found, nx, ny = next_safe(w, d, x, y, tx, ty)
+        otherwise = as_monster(w, d, x, y, going, tx, ty, reach)
+    else:   # one route for all: where it has none, a monster too goes straight
+        found, nx, ny = next_point(w, d, x, y, tx, ty)
+        otherwise = straight
+    routed = jnp.where(found, follow(w, x, y, nx, ny, reach), otherwise)
+    return jnp.where(straight == w("Actions.STOP"), straight, jnp.where(taken, direct, routed))
 
 
 def safe_route(w, d, ax, ay, tx, ty):
@@ -289,9 +384,8 @@ def safe_route(w, d, ax, ay, tx, ty):
 def reachable_through(w, d, x, y, tx, ty):
     """Whether (tx, ty)'s block is reached from (x, y)'s through the map's teleport pads
     (SafeRoute.reachable): through_reach's bit, which the export writes on a map with a teleport,
-    the one map the game asks it of (Goals.snap). False beyond the map's edge. Toward a target
-    block that can be walked on alone: the game's route starts from any block, and the table holds
-    a row a walkable target; snap, the one caller, keeps its answer only for a block that can be."""
+    the one map the game asks it of. False beyond the map's edge, and toward a target block that
+    cannot be walked on."""
     x, y = jnp.asarray(x, I32), jnp.asarray(y, I32)
     bx, by = maps.block(w, x), maps.block(w, y)
     on = maps.on_map(w, d, bx, by)

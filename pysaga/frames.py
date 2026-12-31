@@ -41,7 +41,7 @@ READS = {
     "self": r"^self:(x|y|alive|health)$",
     "capture": r"^self:capture(\d+):(known|dx|dy|held-own|held-other)$",
     "flag": r"^self:flag(\d+):(known:position|dx|dy)$",
-    "other": r"^(a\d+):(known:position|known:health|known:identity|dx|dy|alive|health|npc|same-team)$",
+    "other": r"^(a\d+):(known:position|known:health|known:side|dx|dy|alive|health|npc|same-team)$",
     "cast": r"^((?:self|a\d+):cast\d+):(known:position|dx|dy)$",
 }
 
@@ -205,7 +205,7 @@ class PlainLook(object):
 
     def _side(self, f):
         """A character's colour as the agent knows it: a monster's, an ally's, an enemy's, or grey."""
-        if not f["known:identity"]:
+        if not f["known:side"]:
             return _rgb(UNKNOWN)
         if f["npc"]:
             return _rgb(MONSTER)
@@ -452,7 +452,7 @@ class Render(object):
     the environment's text, then frame(request) per frame, or film(...) once, the child's last."""
 
     #: The render stream's first words, the client's own.
-    MAGIC = "saga-render 6"
+    MAGIC = "saga-render 7"
 
     #: A request's kind, its first byte: a frame, or a film.
     ASK_FRAME, ASK_FILM = 0, 1

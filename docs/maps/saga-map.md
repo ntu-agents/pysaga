@@ -207,7 +207,9 @@ drawn clear at the same palette index. Every position is a tile `[column, row]` 
 main sheet, from 0 at the top left, unless a picture names another sheet: a terrain kind,
 a fixed object or a plateau may say `"sheet": "<name>"`, and all its positions are then on
 that sheet. The outdoor tileset's `cave` sheet holds volcanic and cave ground, the
-plateaus' rock, crystals and spires.
+plateaus' rock, crystals and spires. A fixed object that is a fire says the light it throws
+while the weather is dark: `"light": {"at": [8, 11], "reach": 104, "colour": "ffa848", "strength": 70}`,
+from that pixel of its picture, so many pixels far, its strength in percent.
 `./run-local.sh map-tiles [tileset]` draws the sheet with every column and row numbered.
 
 | element | written as | drawn |
@@ -216,7 +218,9 @@ plateaus' rock, crystals and spires.
 | | `{"autotile": [c, r]}` | from a block of 3 x 4 tiles: an isolated patch, an unused tile, the inner corners, then a 3 x 3 frame |
 | | `{"water": [c, r]}` | from a strip of five tiles: an isolated piece, the left and right edges, the top and bottom edges, the inner corners, open water; the strip is three tiles wide, its frames, shown in turn |
 | terrain that flows | a fill or an autotile with `"frames": {"sheet", "at": [[c, r], [c, r]]}` | two further blocks of the kind's own shape, shown in turn with water's frames -- lava. The picture alone moves |
-| terrain on other ground | an autotile with `"on": "<kind>"` | the kind its block lies on, which its rim shows: its rim is drawn against that kind even where both can be walked on -- ice lies on snow, and fades into it. Elsewhere two kinds one walks on meet edge to edge |
+| terrain on other ground | an autotile with `"on": "<kind>"` | the kind its block lies on, which its rim shows: its rim is drawn against that kind even where both can be walked on -- ice lies on snow, and fades into it. Beside a ground it has no block for such a kind draws no rim, whoever walks there, and the edge is the other ground's -- dirt up to a pit's stone lip, ice up to a plank bridge. Two kinds one walks on, both drawn by blocks and neither with a block for the other (here, by `"over"` or by `"against"`), meet edge to edge |
+| terrain over further grounds | an autotile with `"on"` and `"over": {"<kind>": {"sheet", "at": [c, r]}}` | a further block of the kind for each other ground (a fill or an autotile) it lies over, whose rim shows that ground: toward it the rim is taken from that block, and that ground runs on -- a dirt path through snow, sand by a stone floor. Of two kinds only one may lie over the other, and a kind that flows takes no further blocks. In a quarter between several grounds the vertical side's decides, then the horizontal side's, then the diagonal's. `./run-local.sh map-rims` makes the outdoor tileset's `rims` sheet of these blocks from the kinds' own; the blocks are all on one further sheet, which holds nothing else |
+| terrain with a kerb | an autotile without `"on"`, with `"against": ["<kind>", ...]` | a block whose rim is complete in itself and shows no ground, and the grounds one walks on, themselves drawn by blocks, that it is drawn against, from the kind's own block, while they run on -- a road's kerb by volcanic rock. A rim that shows a ground needs a further block for another (`"over"`). Of two kinds only one draws the rim, as above. `./run-local.sh map-rims` refuses a kind whose rim shows one of the grounds the tileset names in an `"on"`; it cannot tell a rim that shows any other |
 | water's shores | water with `"shores": {"<land kind>": {"sheet", "at": [c, r]}}` | a strip of the four rim rows, three frames wide, for water meeting that land: each rim quarter takes the strip of the land across it, open water the water's own -- a lake in snow rimmed with ice. Ground toward water that has its shore draws no rim of its own: the shore is the edge |
 | fixed object | `{"at": [c, r]}` | the picture with its top left there, as large as the object's footprint |
 | fixed object with variants | `{"sheet", "variants": {name: [c, r]}}` | each variant's picture, in place of `at`, every one on the object's sheet; such an object does not move |
@@ -229,8 +233,11 @@ Terrain is drawn by quarters: each 8 x 8 quarter of a cell looks at the two cell
 side and the one between them, and takes the block's matching quarter. That gives an
 edge where the kind ends, a corner where it turns, and the middle inside. A cell with no
 neighbour of its kind takes the isolated patch whole. Past the map's edge counts as the
-same kind. The blocks draw their edges against grass; the cave sheet's lava and chasm draw
-theirs as volcanic rock and cave floor, so they belong on `lava-rock` and on `cave`.
+same kind. What ground a block's edge shows is the
+block's own: grass for dirt, sand and snow, which have further blocks for other grounds
+(`"over"`), and none for a kerb. The cave sheet's chasm shows cave floor, and has further
+blocks for ice, snow, dirt, sand and grass; its lava shows volcanic rock everywhere, so it
+belongs on `lava-rock`.
 
 A cell the catalogue marks `over` (a tree's crown, a house's eave) goes into an overlay.
 The game draws it after every character whose feet stand above the foot of the object,

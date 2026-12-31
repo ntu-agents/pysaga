@@ -10,6 +10,10 @@ policy's record (RECORD).
 The game accumulates each sum in double precision; this pass computes in 32-bit floats with the
 matrix products at their highest precision. The two differ in the last places of a logit, held
 within a stated measure, and a choice differs only where two logits are that close.
+
+A policy's memory after a decision depends on its inputs alone, never on which door of the
+environment computed it: the gates' products, which a compiler may fuse with their sums otherwise
+in every program, are each rounded once (jmath.fmul).
 """
 import jax.numpy as jnp
 import numpy as np
@@ -63,11 +67,12 @@ def _sigmoid(s):
     return jmath.fdiv(1, 1 + jnp.exp(-s))
 
 
-def forward(p, t, obs, last, hidden):
+def forward(p, t, obs, last, hidden, tick):
     """The logits for one observation (floats) and the hidden state after it.
 
     p and t the policy's static part and data (split); obs [obs] float32, last the index of the
-    policy's previous choice (-1 before any), hidden [hidden].
+    policy's previous choice (-1 before any), hidden [hidden], tick the state's, whose float zero
+    keeps the gates' products rounded (jmath.fmul).
     """
     x = obs
     if p.normalised:
@@ -87,8 +92,9 @@ def forward(p, t, obs, last, hidden):
         gh = _dot(t["rnn.weight_hh"], h) + t["rnn.bias_hh"]
         r = _sigmoid(gi[:n] + gh[:n])
         u = _sigmoid(gi[n:2 * n] + gh[n:2 * n])
-        c = jnp.tanh(gi[2 * n:] + r * gh[2 * n:])
-        h = (1 - u) * c + u * h
+        zero = jmath.float_zero(tick)
+        c = jnp.tanh(gi[2 * n:] + jmath.fmul(r, gh[2 * n:], zero))
+        h = jmath.fmul(1 - u, c, zero) + jmath.fmul(u, h, zero)
     else:
         h = jnp.maximum(_dot(t["rnn.weight"], z) + t["rnn.bias"], 0)
     logits = _dot(t["fc2.weight"], h) + t["fc2.bias"]
@@ -172,12 +178,12 @@ def record_fresh(sampling, salt, seed_low, seed_high, tick):
     return words.at[LOW].set(low).at[HIGH].set(high)
 
 
-def decide(p, t, sampling, obs, mask, words, hidden):
+def decide(p, t, sampling, obs, mask, words, hidden, tick):
     """One decision of a trained policy: (its choice, its record after it, its hidden state after it).
     obs is in its file's layout, mask its own (its progression's), words its record (RECORD), hidden
-    its hidden state. A sampling policy draws one double from its generator, its two words moving on
-    by its two steps; a greedy one takes the best."""
-    logits, hidden = forward(p, t, obs, words[LAST], hidden)
+    its hidden state, tick the state's (forward). A sampling policy draws one double from its
+    generator, its two words moving on by its two steps; a greedy one takes the best."""
+    logits, hidden = forward(p, t, obs, words[LAST], hidden, tick)
     if sampling:
         u, low, high = draw(words[LOW], words[HIGH])
         choice = sample(logits, mask, u)

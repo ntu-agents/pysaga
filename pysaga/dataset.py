@@ -29,7 +29,7 @@ Names never leave: a player is a pseudonym, from a mapping file kept with the re
 recording itself, exact -- is exported with its names replaced the same way (--raw).
 
     python -m pysaga.dataset <round folder or states.gz>... --out <dir>
-        [--observability los] [--agents 2] [--reward ladder] [--frame-skip 4]
+        [--observability screen+minimap] [--agents 2] [--reward ladder] [--frame-skip 4]
         [--progression] [--pseudonyms players.json] [--raw] [--dynamics 3[,4]]
     python -m pysaga.dataset align <target dataset> <datasets>... --out <dir>
         datasets of another observation layout projected into the target's, by field name
@@ -44,8 +44,12 @@ import re
 
 import numpy as np
 
-from . import bridge
+from . import bridge, obsnames
 from .env import _observability, _reward
+
+#: What a recorded player perceived, unless one is told: what a person's own screen and mini map show
+#: them. pysaga.offline's native datasets, policies and evaluations take the same, so they fit together.
+OBSERVABILITY = "screen+minimap"
 
 
 def record_path(path):
@@ -91,7 +95,7 @@ def layout_of(fields, n_actions, agents):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
-def convert(round_, observability="los", agents=2, progression=False, reward="ladder", frame_skip=4, root=None,
+def convert(round_, observability=OBSERVABILITY, agents=2, progression=False, reward="ladder", frame_skip=4, root=None,
             action_space="primitive"):
     """A round's trajectories, from its state record with this build: a list of dicts of arrays, the counts,
     and what they were made under. Observations, masks, rewards and labels are this build's, on the recorded
@@ -363,7 +367,9 @@ def align(target, datasets, out):
         raise SystemExit("no dataset at %s to take a layout from" % target)
     tmeta = json.loads(tf[0].with_suffix(".json").read_text(encoding="utf-8"))
     fields = [str(f) for f in np.load(tf[0])["fields"]]
-    where = {f: j for j, f in enumerate(fields)}
+    # Names are compared as this version has them, since a dataset of an earlier one keeps its own
+    now = [obsnames.now(f) for f in fields]
+    where = set(now)
     layout = layout_of(fields, int(tmeta["n_actions"]), int(tmeta["agents"]))
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -374,12 +380,12 @@ def align(target, datasets, out):
                              % (f, meta["n_actions"], meta["agents"], tmeta["n_actions"], tmeta["agents"]))
         z = dict(np.load(f))
         src = [str(x) for x in z["fields"]]
-        have = {x: i for i, x in enumerate(src)}
+        have = {obsnames.now(x): i for i, x in enumerate(src)}
         obs = np.zeros((len(z["observations"]), len(fields)), dtype=np.float32)
-        copied = [j for j, x in enumerate(fields) if x in have]
-        obs[:, copied] = z["observations"][:, [have[fields[j]] for j in copied]]
-        added = [x for x in fields if x not in have]
-        dropped = [x for x in src if x not in where]
+        copied = [j for j, x in enumerate(now) if x in have]
+        obs[:, copied] = z["observations"][:, [have[now[j]] for j in copied]]
+        added = [x for x, n in zip(fields, now) if n not in have]
+        dropped = [x for x in src if obsnames.now(x) not in where]
         z["observations"], z["fields"] = obs, np.array(fields, dtype=str)
         np.savez_compressed(out / f.name, **z)
         meta.update(obs_size=len(fields), layout=layout,
@@ -403,7 +409,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Recorded rounds as offline-RL datasets.")
     ap.add_argument("rounds", nargs="+", help="round folders (with states.gz, ingested) or state records")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--observability", default="los")
+    ap.add_argument("--observability", default=OBSERVABILITY)
     ap.add_argument("--agents", type=int, default=2)
     ap.add_argument("--reward", default="ladder")
     ap.add_argument("--frame-skip", type=int, default=4)

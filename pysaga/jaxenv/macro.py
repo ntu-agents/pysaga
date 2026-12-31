@@ -266,20 +266,19 @@ def landmark(o, od, state, self, l):
         shop = maps.points(w, d, "shop")
         got = _nearest((shop["x"], shop["y"]), shop["present"] != 0, x, y)
         out = tuple(jnp.where(l == _c(w, "SHOP"), a, b) for a, b in zip(got, out))
-    if "spawn" in w.points:
-        spawn = maps.points(w, d, "spawn")
-        capture = maps.capture_points(w, d, spawn["present"].shape[0])["present"] != 0
-        starts = (spawn["present"] != 0) & maps.starts_at(w, spawn["team"], capture, team)
-        got = _nearest((spawn["x"], spawn["y"]), starts, x, y)
-        out = tuple(jnp.where(l == _c(w, "START"), a, b) for a, b in zip(got, out))
-        if maps.mode_fact(w, "CAPTURES"):
-            rows = _c(w, "CAPTURES")
-            cap = maps.capture_points(w, d, max(rows, spawn["present"].shape[0]))
-            rank = jnp.cumsum(cap["present"]) - 1
-            for k in range(rows):
-                hit = (cap["present"] != 0) & (rank == k)
-                got = (hit.any(), jnp.sum(jnp.where(hit, cap["x"], 0)), jnp.sum(jnp.where(hit, cap["y"], 0)))
-                out = tuple(jnp.where(l == _c(w, "CAPTURE") + k, a, b) for a, b in zip(got, out))
+    spawn = maps.points(w, d, "spawn")
+    capture = maps.capture_points(w, d, spawn["present"].shape[0])["present"] != 0
+    starts = (spawn["present"] != 0) & maps.starts_at(w, spawn["team"], capture, team)
+    got = _nearest((spawn["x"], spawn["y"]), starts, x, y)
+    out = tuple(jnp.where(l == _c(w, "START"), a, b) for a, b in zip(got, out))
+    if maps.mode_fact(w, "CAPTURES"):
+        rows = _c(w, "CAPTURES")
+        cap = maps.capture_points(w, d, max(rows, spawn["present"].shape[0]))
+        rank = jnp.cumsum(cap["present"]) - 1
+        for k in range(rows):
+            hit = (cap["present"] != 0) & (rank == k)
+            got = (hit.any(), jnp.sum(jnp.where(hit, cap["x"], 0)), jnp.sum(jnp.where(hit, cap["y"], 0)))
+            out = tuple(jnp.where(l == _c(w, "CAPTURE") + k, a, b) for a, b in zip(got, out))
     if w.scenario["modeName"] == "ctf":
         team = state["team"][self]
         teams = state["flagState"].shape[0]
@@ -294,7 +293,7 @@ def landmark(o, od, state, self, l):
 
 def observed_flag_of(o, od, state, me, t):
     """Team t's flag as the one observer me perceives it: (seen, x, y, in the round), scalars."""
-    seen, x, y, live = encode.observed_flag(o, od, state, me, t)
+    seen, x, y, live = encode.observed_flag(o, od, encode.learners_sight(o, od), state, me, t)
     return seen[0], x, y, live
 
 
@@ -360,15 +359,15 @@ def total(w, targets):
 
 # ---- The base mask (ObsEncoder.macroMoves, macroOrders) ----
 
-def base(o, od, st, f, progression=None):
-    """Every agent's base mask of the macro layout, [agents, total] as 0 or 1: CONTINUE always; for an
-    agent present, alive and neither stunned nor thrown on the state phase 2 meets, STOP and each walk
+def base(o, od, st, f, who, progression=None):
+    """The observers' base masks of the macro layout, [observers, total] as 0 or 1: CONTINUE always; for an
+    observer present, alive and neither stunned nor thrown on the state phase 2 meets, STOP and each walk
     that aims at a point; on the state as it stands, a slot on a character present, alive and seen
     that its ability can hurt (an enemy) or help (a friend), a use of a slot whose untargeted ability
     the world would cast now, and the economy's blocks as the primitive layout offers them, progression's
     opened by `progression` where given (a trained policy's encoder's own flag, encode.mask_as)."""
     w, wd = o.world, od["world"]
-    n, cap = w.agents, w.capacity
+    n, cap = len(who), w.capacity
     targets = encode.described(w)
     out = jnp.zeros((n, total(w, targets)), I32)
     out = out.at[:, _c(w, "CONTINUE")].set(1)
@@ -377,18 +376,19 @@ def base(o, od, st, f, progression=None):
     free = (adv["present"] != 0) & (adv["alive"] != 0) & ~((adv["lockTicks"] > 0) | (adv["kbRemaining"] > 0))
     first, count = walks(w)
     aims = jnp.arange(first, first + count, dtype=I32)
-    for me in range(n):
+    for i, me in enumerate(who):
         found = jax.vmap(lambda a: aimed_at(o, od, adv, me, a)[0])(aims)
-        out = out.at[me, _c(w, "STOP")].set(free[me].astype(I32))
-        out = out.at[me, first:first + count].set((free[me] & found).astype(I32))
+        out = out.at[i, _c(w, "STOP")].set(free[me].astype(I32))
+        out = out.at[i, first:first + count].set((free[me] & found).astype(I32))
     # The orders, on the state as it stands
-    me = jnp.arange(n)
-    present = st["present"][:n] != 0
-    able = present & (st["alive"][:n] != 0) & ~((st["lockTicks"][:n] > 0) | (st["kbRemaining"][:n] > 0))
-    ids = encode.others(o, st)                                                   # [agents, targets]
+    me = encode.index(who)
+    own = lambda name: st[name][encode.rows_of(who)]
+    present = own("present") != 0
+    able = present & (own("alive") != 0) & ~((own("lockTicks") > 0) | (own("kbRemaining") > 0))
+    ids = encode.others(o, st, who)                                              # [observers, targets]
     t = jnp.clip(ids, 0, cap - 1)
-    seen = (ids >= 0) & ((f.every[me[:, None], t] & w("ObsLayout.POSITION")) != 0)
-    bar = st["hotbar"][:n]                                                       # [agents, slots]
+    seen = (ids >= 0) & ((f.every[me[:, None], t] & w("ObsLayout.VIEW")) != 0)
+    bar = own("hotbar")                                                          # [observers, slots]
     slots = _c(w, "SLOTS")
     ab = core.table(w, "abilities")
     rows = core.rows(w, "abilities")
@@ -397,7 +397,7 @@ def base(o, od, st, f, progression=None):
     executable = held & (ab["present"][row] != 0) & (ab["supported"][row] != 0)
     hurts = goals.attack_kind(w, bar) != w("Goals.NONE")
     helps = goals.help_kind(w, bar) != w("Goals.NONE")
-    enemy = gates.offends(st, me[:, None], t)                                   # [agents, targets]
+    enemy = gates.offends(st, me[:, None], t)                                   # [observers, targets]
     on = (able[:, None] & seen & (st["alive"][t] != 0) & (ids != me[:, None]))[:, :, None] \
         & executable[:, None, :] & jnp.where(enemy[:, :, None], hurts[:, None, :], helps[:, None, :])
     st0 = _c(w, "SLOT_TARGET_FIRST")
@@ -406,9 +406,9 @@ def base(o, od, st, f, progression=None):
     u0 = use_first(w, targets)
     out = out.at[:, u0:u0 + slots].set((present[:, None] & untargeted).astype(I32))
     # The economy: the primitive layout's blocks, moved to the macro layout's place
-    prim = encode.mask_economy(o, od, st, f)
+    prim = encode.mask_economy(o, od, st, f, who)
     if progression is not None:
-        prim = encode.mask_as(o, od, st, prim, progression)
+        prim = encode.mask_as(o, od, st, prim, who, progression)
     e0, e1 = step.economy_first(o, targets), economy_first(w, targets)
     return out.at[:, e1:e1 + w("Actions.ECONOMY")].set(prim[:, e0:e0 + w("Actions.ECONOMY")] * present[:, None].astype(I32))
 
@@ -632,7 +632,7 @@ def tick(m, o, od, st, v, self, rec):
     """The tick about to be stepped (MacroRunner.tick): (world action, record). The goal begun rides
     on its first tick and is cleared. An instant action first; a macro that ended on the tick before
     is gone from this one; with no run, NOOP; else the executor on its grid (goal_tick). v is the
-    agent's observed view at its host's lag."""
+    agent's observed view."""
     w = o.world
     rec = _store(m, rec, "begun", None)
     instant = _get(m, rec, "macro.instant")
@@ -780,35 +780,34 @@ def observe(m, w, st, self, ids, rec):
     return pairs.stack(out)
 
 
-def _joined(m, o, st, num, den, ids, a, rec):
-    """Agent a's pairs in the macro layout, (num, den) each [obsPairs]: its row of the primitive
-    layout's (num, den) [agents, pairs], then its running macro (observe) of its record rec
+def _joined(m, o, st, num, den, ids, k, a, rec):
+    """Agent a's pairs in the macro layout, (num, den) each [obsPairs]: its row k of the primitive
+    layout's (num, den) [observers, pairs], then its running macro (observe) of its record rec
     (ActionLayout.MACRO.observe after the primitive pairs)."""
-    bn, bd = observe(m, o.world, st, a, ids[a], rec)
-    return jnp.concatenate([num[a], bn]), jnp.concatenate([den[a], bd])
+    bn, bd = observe(m, o.world, st, a, ids[k], rec)
+    return jnp.concatenate([num[k], bn]), jnp.concatenate([den[k], bd])
 
 
-def observation(m, o, od, st, f, recs):
-    """Every agent's observation in the macro layout as pairs, (num, den) each [agents, obsPairs]:
-    each agent's _joined, its record recs[agent]."""
-    num, den = encode.observation(o, od, st, f)
-    ids = encode.others(o, st)
-    pairs = [_joined(m, o, st, num, den, ids, a, recs[a]) for a in range(o.world.agents)]
+def observation(m, o, od, st, f, who, recs):
+    """The observers' observations in the macro layout as pairs, (num, den) each [observers, obsPairs]:
+    each one's _joined, its record recs[k] for who[k]."""
+    num, den = encode.observation(o, od, st, f, who)
+    ids = encode.others(o, st, who)
+    pairs = [_joined(m, o, st, num, den, ids, k, a, recs[k]) for k, a in enumerate(who)]
     return jnp.stack([p[0] for p in pairs]), jnp.stack([p[1] for p in pairs])
 
 
 def slot_observation(m, o, od, st, f, self, rec):
-    """Agent self's observation in the macro layout as pairs, (num, den) each [obsPairs], its
-    _joined of its record rec: a trained policy's own (its encoder's runner), where the
+    """Agent self's observation in the macro layout as pairs, (num, den) each [obsPairs], of its
+    record rec (observation of it alone): a trained policy's own (its encoder's runner), where the
     environment's is of another layout or runner."""
-    num, den = encode.observation(o, od, st, f)
-    return _joined(m, o, st, num, den, encode.others(o, st), self, rec)
+    num, den = observation(m, o, od, st, f, (self,), rec[None])
+    return num[0], den[0]
 
 
 def observed_view(o, od, st, f, self):
-    """Agent self's observed view at the environment's lag, deciding on the run's grid: the executor's
+    """Agent self's observed view, deciding on the run's grid: the executor's
     and the masks' (MacroRunner.view, ObservedView), the state's sight and reveal from its facts."""
     w = o.world
-    v = view.of_world(w, od["world"], st, f.sees, w("SagaEnv.VIEW_LAG"), w("GoalRun.EVERY"))
-    observes = (f.every[self] & w("ObsLayout.POSITION")) != 0
-    return view.observed(v, self, observes)
+    v = view.of_world(w, od["world"], st, f.sees, w("GoalRun.EVERY"))
+    return view.observed(w, v, self, f.every[self])

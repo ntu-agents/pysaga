@@ -17,14 +17,18 @@ def hostile(src_team, src_monster, src_party, dst_team, dst_monster, dst_party):
     character of no team is everybody's enemy, and one of a team is the other teams' enemy.
     src_monster and dst_monster are flags (bool): an int kind's ~ is not its negation (~2 is -3,
     true), so another type is refused as the program is traced, at no cost to the program.
+
+    Written as who is no enemy, negated once at its end. With each of the three negated by itself the
+    compiler of JAX 0.12.1 ended the process on a processor with AVX-512, for five to eight characters
+    and eight rows or more (notes/known-defects.md, *A compiler's abort on the friends' mask*).
     """
     for name, flag in (("src_monster", src_monster), ("dst_monster", dst_monster)):
         kind = jnp.result_type(flag)                     # its type, known as it is traced: no array's truth
         if kind != jnp.bool_:
             raise TypeError("gates.hostile: %s is %s, not a flag (bool): pass kind != 0" % (name, kind))
     both_monsters = src_monster & dst_monster
-    party = ~src_monster & ~dst_monster & (src_team == 0) & (dst_team == 0) & (src_party != 0) & (src_party == dst_party)
-    return ~both_monsters & ~party & ((dst_team == 0) | (dst_team != src_team))
+    party = ~(src_monster | dst_monster) & (src_team == 0) & (dst_team == 0) & (src_party != 0) & (src_party == dst_party)
+    return ~(both_monsters | party | ((dst_team != 0) & (dst_team == src_team)))
 
 
 def offends(state, src, dst):
@@ -77,19 +81,9 @@ def needs_target(w, ability):
             | (template == w("AbilityDef.TEMPLATE_EFFECT")))
 
 
-def stacks_not(w, ability):
-    """Whether a second cast of the ability waits for the first: a timed self buff, or a pull."""
-    _, row = ability_row(w, ability)
-    ops = core.table(w, "ability_ops")
-    n = jnp.clip(ability, 0, core.rows(w, "abilities") - 1)
-    kinds, count = ops["opKind"][n], ops["count"][n]
-    drift = ((kinds == w("AbilityOps.DRIFT")) & (jnp.arange(kinds.shape[-1]) < count[..., None])).any(axis=-1)
-    return (row["template"] == w("AbilityDef.TEMPLATE_STDEFFECT")) | drift
-
-
 def buff_running(w, state, i, ability):
-    """Whether one of i's own running rows is the ability's kind of buff that does not stack: the
-    same template, type, category and row of the table, where the ability stacks not."""
+    """Whether one of i's own running rows keeps the ability from being cast: it is of the ability's
+    template, type, category and row of the table, and the ability runs one at a time (`alone`)."""
     i, ability = jnp.broadcast_arrays(jnp.asarray(i, I32), jnp.asarray(ability, I32))
     _, d = ability_row(w, ability)
     number = state["abNumber"]                                                   # [pool]
@@ -98,7 +92,7 @@ def buff_running(w, state, i, ability):
     same = mine & (state["abSrc"] == i[..., None])
     for c in ("template", "type", "category", "posY"):
         same = same & (r[c] == d[c][..., None])
-    return stacks_not(w, ability) & same.any(axis=-1)
+    return (d["alone"] != 0) & same.any(axis=-1)
 
 
 def has_timed_item(w, state, i):
@@ -109,17 +103,33 @@ def has_timed_item(w, state, i):
     return (rows & (state["abSrc"] == i[..., None])).any(axis=-1)
 
 
-def legal_target(w, state, ability, src, dst):
-    """Whether dst may be aimed at by src's ability: visible, and an enemy for an offensive one, a
-    friend or itself for a defensive one, anyone but itself otherwise, unless it casts on itself."""
+def guards(state):
+    """Who is protected after a return, [characters]: no offensive ability reaches them."""
+    return state["guardTicks"] > 0
+
+
+def _side_allows(w, state, ability, src, dst):
+    """Whether src's ability is one for dst's side (World.sideAllows), and whether it is offensive: an
+    enemy for an offensive one, a friend or itself for a defensive one, anyone but itself otherwise,
+    unless it casts on itself."""
     ability, src, dst = jnp.broadcast_arrays(*(jnp.asarray(x, I32) for x in (ability, src, dst)))
     _, d = ability_row(w, ability)
     enemy = offends(state, src, dst)
     own = src == dst
     self_cast = d["template"] == w("AbilityDef.TEMPLATE_LOADING")
-    by = jnp.where(d["targeting"] == w("AbilityDef.TARGET_OFFENSIVE"), ~own & enemy,
-                   jnp.where(d["targeting"] == w("AbilityDef.TARGET_DEFENSIVE"), own | ~enemy, ~own | self_cast))
-    return (state["visible"][dst] != 0) & by
+    offensive = d["targeting"] == w("AbilityDef.TARGET_OFFENSIVE")
+    return jnp.where(offensive, ~own & enemy,
+                     jnp.where(d["targeting"] == w("AbilityDef.TARGET_DEFENSIVE"), own | ~enemy, ~own | self_cast)), offensive
+
+
+def legal_target(w, state, ability, src, dst):
+    """Whether dst may be aimed at by src's ability: visible, of a side the ability is for, and, for
+    an offensive one, not protected by a return. Whom an ability may find at all is read once a pair:
+    the row of the visible or, for an offensive one, of those no return protects."""
+    ability, src, dst = jnp.broadcast_arrays(*(jnp.asarray(x, I32) for x in (ability, src, dst)))
+    by, offensive = _side_allows(w, state, ability, src, dst)
+    shown = state["visible"] != 0
+    return jnp.stack([shown, shown & ~guards(state)])[offensive.astype(I32), dst] & by
 
 
 def sight_of(w, d, state):
@@ -137,6 +147,32 @@ def sight_of(w, d, state):
     return sight.line_of_sight(w, d, x[i], y[i], x[j], y[j])
 
 
+def _refusals(w, state, seen, i, ability, target, reach, lock_ahead):
+    """Why i may not cast the ability at the target on this state, the pool aside: [(the refusal's
+    name, where it holds)] in the order the game names them (World.castRefusal). The one list of
+    what a cast asks: castable is that none holds, cast_refusal the first that does."""
+    cap = w.capacity
+    me = jnp.clip(i, 0, cap - 1)
+    known, row = ability_row(w, ability)
+    aims = needs_target(w, ability)
+    t = jnp.clip(target, 0, cap - 1)
+    there = (target >= 0) & (target < cap) & (state["present"][t] != 0) & (state["alive"][t] != 0) & (state["visible"][t] != 0)
+    sides, offensive = _side_allows(w, state, ability, me, t)
+    x, y = step.pixel(w, state["posX"]), step.pixel(w, state["posY"])
+    measured = (("TOO_FAR", aims & ~jmath.within(x[me], y[me], x[t], y[t], row["maxDistance"])),
+                ("NO_VIEW", aims & ~seen[me, t])) if reach else ()
+    on_itself = (row["template"] == w("AbilityDef.TEMPLATE_UNIVERSAL")) & (x[me] == x[t]) & (y[me] == y[t])
+    return (("NONE", ~known | (row["supported"] == 0)),
+            ("RUNNING", buff_running(w, state, me, ability)),
+            ("NO_AIM", aims & ~there),
+            ("NOT_LEGAL", aims & ~sides),
+            ("GUARDED", aims & offensive & guards(state)[t]), *measured,
+            ("ABSENT", (state["present"][me] == 0) | (state["alive"][me] == 0)),
+            ("BUSY", (state["lockTicks"][me] > lock_ahead) | (state["kbRemaining"][me] > 0)),
+            ("COOLDOWN", state["abCooldown"][me] > 0),
+            ("POINT_BLANK", aims & on_itself))
+
+
 def castable(w, d, state, seen, i, ability, target, reach=True, lock_ahead=0):
     """Whether i may cast the ability at the target (-1 none) on this state, the pool aside.
 
@@ -147,20 +183,20 @@ def castable(w, d, state, seen, i, ability, target, reach=True, lock_ahead=0):
     seen is the state's sight (gates.sight_of).
     """
     i, ability, target = jnp.broadcast_arrays(*(jnp.asarray(x, I32) for x in (i, ability, target)))
-    cap = w.capacity
-    me = jnp.clip(i, 0, cap - 1)
-    known, row = ability_row(w, ability)
-    ok = known & (row["supported"] != 0) & (state["present"][me] != 0) & (state["alive"][me] != 0)
-    busy = (state["lockTicks"][me] > lock_ahead) | (state["kbRemaining"][me] > 0) | (state["abCooldown"][me] > 0)
-    ok = ok & ~busy & ~buff_running(w, state, me, ability)
-    there = (target >= 0) & (target < cap)
-    t = jnp.clip(target, 0, cap - 1)
-    aimed = there & (state["present"][t] != 0) & (state["alive"][t] != 0) & legal_target(w, state, ability, me, t)
-    x, y = step.pixel(w, state["posX"]), step.pixel(w, state["posY"])
-    if reach:
-        aimed = aimed & jmath.within(x[me], y[me], x[t], y[t], row["maxDistance"]) & seen[me, t]
-    on_itself = (row["template"] == w("AbilityDef.TEMPLATE_UNIVERSAL")) & (x[me] == x[t]) & (y[me] == y[t])
-    return ok & jnp.where(needs_target(w, ability), aimed & ~on_itself, True)
+    ok = jnp.ones(i.shape, bool)
+    for _, holds in _refusals(w, state, seen, i, ability, target, reach, lock_ahead):
+        ok = ok & ~holds
+    return ok
+
+
+def cast_refusal(w, state, seen, i, ability, target):
+    """Why i could not cast the ability at the target (-1 none) now, measured in full, as the game's
+    code (constants.World.CAST_*): the first refusal that holds, CAST_OK where none does."""
+    i, ability, target = jnp.broadcast_arrays(*(jnp.asarray(x, I32) for x in (i, ability, target)))
+    why = jnp.full(i.shape, w("World.CAST_OK"), I32)
+    for name, holds in reversed(_refusals(w, state, seen, i, ability, target, True, 0)):
+        why = jnp.where(holds, w("World.CAST_" + name), why)
+    return why
 
 
 def timed(w, number):

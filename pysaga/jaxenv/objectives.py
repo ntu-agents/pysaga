@@ -91,8 +91,9 @@ def bases(w, d, state):
 
 
 def in_play(w, d, state):
-    """Whether each team's flag is in the round (World.flagInPlay): the map gives it one (team > 0),
-    and it is away from home or its team has a player present. [teams]."""
+    """Whether each team's flag is in the round (World.flagInPlay): the round is capture the flag's (a
+    map may hold flags and be played in another mode), the map gives it one (team > 0), and it is
+    away from home or its team has a player present. [teams]."""
     return _in_play(w, d, state, state["flagState"])
 
 
@@ -100,6 +101,8 @@ def _in_play(w, d, state, s):
     """in_play with the flags' states s, as phase 9's passes have left them: the one body of
     World.flagInPlay."""
     n = s.shape[0]
+    if w.scenario["modeName"] != "ctf":
+        return jnp.zeros((n,), bool)
     t = jnp.arange(n, dtype=I32)
     players = (state["present"] != 0) & (state["kind"] == 0)
     present = (players[None, :] & (state["team"][None, :] == t[:, None])).any(axis=1)
@@ -123,6 +126,13 @@ def _place(w, d, state, s, carrier, fx, fy):
     x = jnp.where(carried, px[c], jnp.where(dropped, fx, at["x"]))
     y = jnp.where(carried, py[c], jnp.where(dropped, fy, at["y"]))
     return x, y
+
+
+def point_holder(state):
+    """The team that holds each of the map's start points, 0 for nobody (World.pointHolder). [the state's
+    capOwner]. Which of them a team can take is maps.capture_points' to say, and that any is, the
+    mode's: domination alone."""
+    return jnp.maximum(0, state["capOwner"].astype(I32))
 
 
 def carried(w, state):
@@ -156,9 +166,7 @@ def _dropped(w, px, py, drop, s, fx, fy, timer, carrier, carrier_team):
 
 def drop_carried(w, state, by):
     """Each flag carried by a slot `by` names ([flags], one a team), dropped where it stands: a
-    released slot's (step.release). The state as it was where the world has no flags."""
-    if "flags" not in w.points:
-        return state
+    released slot's (step.release). Nothing moves where no flag is carried."""
     out = dict(state)
     px, py = _pixels(w, state)
     real = jnp.arange(state["flagState"].shape[0], dtype=I32) > 0
@@ -177,8 +185,6 @@ def flags(w, d, state):
     home, else the nearest player of another team carrying none takes it (a tie the lower slot),
     a taker of one team's flag carrying it for the teams after. The first three passes compute every
     team at once (no flag's result reads another's); the fourth is the game's loop over teams."""
-    if "flags" not in w.points:
-        return state
     out = dict(state)
     b = w.settings["balance"]
     n = state["flagState"].shape[0]
@@ -226,7 +232,7 @@ def flags(w, d, state):
     timer = jnp.where(scores, _ticks_of(w, b["CTF_RETURN_MS"]), timer)
 
     # 4. Takes and returns, by team number: each step reads the flags and hands the last left
-    taken, returned = state["flagsTaken"], state["flagsReturned"]
+    taken, returned, guard = state["flagsTaken"], state["flagsReturned"], state["guardTicks"]
     for k in range(1, n):
         # The flag's place where it is in the round (World.flagAt: null where it is not), and who
         # carries a flag already (World.carriedFlag), as the passes before have left the flags
@@ -247,6 +253,7 @@ def flags(w, d, state):
         went_home, took = back >= 0, takes >= 0
         returned = jnp.where(slots == back, returned + 1, returned)
         taken = jnp.where(slots == takes, taken + 1, taken)
+        guard = jnp.where(slots == takes, 0, guard)                 # nobody carries a flag protected
         tc = jnp.clip(takes, 0, C - 1)
         s = s.at[k].set(jnp.where(went_home, HOME, jnp.where(took, CARRIED, s[k])))
         carrier = carrier.at[k].set(jnp.where(went_home, -1, jnp.where(took, takes, carrier[k])))
@@ -257,6 +264,7 @@ def flags(w, d, state):
 
     steps.put(w, out, "flagsTaken", taken)
     steps.put(w, out, "flagsReturned", returned)
+    steps.put(w, out, "guardTicks", guard)
     for name, value in (("flagState", s), ("flagCarrier", carrier), ("flagCarrierTeam", carrier_team),
                         ("flagTimer", timer), ("flagX", fx), ("flagY", fy)):
         steps.put(w, out, name, value)
@@ -295,9 +303,9 @@ def spawner(w, d, state, found):
     # World.spawnMonsters returns at once with no slots
     ma = getattr(w, "ma", None)
     own = SPAWN_WRITES
-    homes = maps.homes(w, d)
-    if ma is None or homes is None or ma["kinds"] == 0:
+    if ma is None or ma["kinds"] == 0:
         return state
+    homes = maps.homes(w, d)
     tm = w.settings["tickMillis"]
     tick = state["tick"]
     interval = jnp.maximum(tm, _pressure(d, ma["intervalMs"], ma["intervalEndMs"], tick))

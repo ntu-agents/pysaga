@@ -62,9 +62,35 @@ def pixel(k, fixed):
     return step.pixel(k, fixed)
 
 
-def stack(elements):
-    """A list of pairs as two arrays, the elements on the last axis."""
-    shape = jnp.broadcast_shapes(*(n.shape for n, _ in elements))
+def beside(elements):
+    """Pairs of one shape [..., n] as one of [..., n * their count]: each one's first number in the
+    list's order, then each one's second."""
+    num, den = stack(elements)
+    flat = num.shape[:-2] + (num.shape[-2] * num.shape[-1],)
+    return num.reshape(flat), den.reshape(flat)
+
+
+def lay(elements, shape):
+    """A list of pairs in order as two arrays [*shape, numbers]. A pair of `shape`, or one that
+    broadcasts to it, is one number; a pair with an axis more is that many, a field of many values
+    written whole: the compiled program then holds one part for it and not one for each number."""
+    parts, ones = [], []
+    for n, d in list(elements) + [(None, None)]:
+        if n is not None and n.ndim <= len(shape):
+            ones.append((n, d))
+            continue
+        if ones:
+            parts.append(stack(ones, shape))
+            ones = []
+        if n is not None:
+            whole = tuple(shape) + n.shape[-1:]
+            parts.append((jnp.broadcast_to(n, whole), jnp.broadcast_to(d, whole)))
+    return jnp.concatenate([n for n, _ in parts], axis=-1), jnp.concatenate([d for _, d in parts], axis=-1)
+
+
+def stack(elements, shape=()):
+    """A list of pairs as two arrays, the elements on the last axis, each of `shape` at least."""
+    shape = jnp.broadcast_shapes(shape, *(n.shape for n, _ in elements))
     num = jnp.stack([jnp.broadcast_to(n, shape) for n, _ in elements], axis=-1)
     den = jnp.stack([jnp.broadcast_to(d, shape) for _, d in elements], axis=-1)
     return num, den

@@ -20,6 +20,7 @@ What joins with the second part of stage 1 (S2b) is said where it joins: a shot,
 and its enchants and counters, a blink, a drift's walk, a teleport, a pull or a push. A scenario
 that reaches any of them is refused before a step (core.PORTED).
 """
+import jax
 import jax.numpy as jnp
 from jax import lax
 import numpy as np
@@ -135,14 +136,19 @@ def simple_damage(w, factor100, strength, resistance100):
     return jmath.to_short(jnp.where(resists > 0, jnp.maximum(dmg - jmath.share(dmg, resists), 0), dmg))
 
 
+def wielded(w, state, i):
+    """What character i wields: the equipment table, i's row held into it, and whether it wields one."""
+    eq = core.table(w, "equipment")
+    eq_rows = core.rows(w, "equipment")
+    item = state["eqpItem"][i]
+    k = jnp.clip(item, 0, eq_rows - 1)
+    return eq, k, (item >= 0) & (item < eq_rows) & (eq["present"][k] != 0)
+
+
 def weapon_category(w, state, i):
     """The element of i's weapon: an enchant's where one is set, else the weapon's, else none."""
-    eq = core.table(w, "equipment")
-    rows = core.rows(w, "equipment")
-    item = state["eqpItem"][i]
-    k = jnp.clip(item, 0, rows - 1)
-    held = (item >= 0) & (item < rows) & (eq["present"][k] != 0)
-    own = jnp.where(held, eq["category"][k], w("Categories.NEUTRAL"))
+    eq, k, armed = wielded(w, state, i)
+    own = jnp.where(armed, eq["category"][k], w("Categories.NEUTRAL"))
     return jnp.where(state["eqpCategory"][i] >= 0, state["eqpCategory"][i], own)
 
 
@@ -161,15 +167,24 @@ def emit_knock(w, state, src, dst, ox, oy, pixels, key_, ok, on=None):
     return records(w("Merge.KNOCK"), src, dst, key_, dx, dy, pixels, 1, ok & ((dx != 0) | (dy != 0)), on)
 
 
-def heading(w, dx, dy):
-    """A throw's heading from its offset: a unit vector in 1/65536, and 0 where the offset is.
+def heading(w, dx, dy, root=jmath.isqrt):
+    """A heading from its offset: a unit vector in 1/65536, and 0 where the offset is. Its length by
+    `root`: a throw's and a shot's is cut off to whole pixels, a drift's rounded to the nearest.
 
     A pixel's coordinate is below 2^14 (core.SIDE_MOST), so the heading's numerator stays below
     2^30 and the squares' sum below 2^29: no product needs the game's 64 bits.
     """
-    length = jmath.isqrt(dx * dx + dy * dy)
+    length = root(dx * dx + dy * dy)
     shift = w("World.DIR_SHIFT")
     return jmath.div(jmath.shl(dx, shift), length), jmath.div(jmath.shl(dy, shift), length)
+
+
+def thrown(w, basis, falloff, d2):
+    """How far a throw of a basis and a falloff sends a target at a squared distance (World.thrownPx):
+    the falloff times the distance taken from the basis, the product's fraction cut off: a root of
+    the product's square, which the game takes in 64 bits (jmath.scaled_root, exact for the
+    content's falloffs)."""
+    return basis - jmath.scaled_root(falloff, d2, core.push_falloff(w.tables, w("AbilityOps.BOUNCE")))
 
 
 def emit_damage(w, state, src, dst, amount, key_, n, ok, on=None):
@@ -187,15 +202,100 @@ def throws(w, kind, b):
     return ((kind == O("DAMAGE")) | (kind == O("SIMPLE_DAMAGE"))) & (b != 0)
 
 
+def _defence(state, dst):
+    """Whom a hit hurts, as the damage calculations read it: its element and its resistance, and
+    nothing else of it. _defence_of_nobody holds the same fields."""
+    t = jnp.clip(dst, 0, state["present"].shape[0] - 1)
+    return state["category"][t], state["resistance"][t]
+
+
+def _defence_of_nobody(w):
+    """Those fields (_defence) of somebody of whom nothing is known: of no element, no resistance."""
+    return {"category": w("Categories.NEUTRAL"), "resistance": 0}
+
+
 def op_damage(w, state, category, kind, a100, src, dst):
     """An op's damage to dst: an ability's from the caster's intelligence and the elements, a
     simple one's from its strength. category is the op's ability's element."""
-    C = state["present"].shape[0]
-    t, s = jnp.clip(dst, 0, C - 1), jnp.clip(src, 0, C - 1)
-    hurt = damage(w, a100, state["intelligence"][s], attack_category(w, state, s, category),
-                  state["category"][t], state["resistance"][t])
-    plain = simple_damage(w, a100, state["strength"][s], state["resistance"][t])
+    s = jnp.clip(src, 0, state["present"].shape[0] - 1)
+    element, resistance = _defence(state, dst)
+    hurt = damage(w, a100, state["intelligence"][s], attack_category(w, state, s, category), element, resistance)
+    plain = simple_damage(w, a100, state["strength"][s], resistance)
     return jnp.where(kind == w("AbilityOps.DAMAGE"), hurt, plain)
+
+
+def strike_damage(w, state, ab, held, src, dst):
+    """A weapon strike's damage to dst: the weapon's factor (held, wielded's answer for src) and the
+    ability's own addition (ab its row) of the attacker's strength, whoever swings."""
+    eq, k, armed = held
+    factor = jnp.where(armed, eq["dFactor100"][k], jmath.HUNDRED) + ab["dmgAddFactor100"]
+    return damage(w, factor, state["strength"][src], attack_category(w, state, src, weapon_category(w, state, src)),
+                  *_defence(state, dst))
+
+
+def hit_damage(w, state, src, ability, dst):
+    """What one hit of src's ability would take off dst as both stand, by the calculations a hit runs
+    (strike_damage, op_damage): nothing is cast, and whether it may start or would reach is not
+    asked. One that hits several times is this a hit; what a throw's crash adds is not in it. 0 for
+    an ability that damages nobody and for a number with none. dst -1 is somebody of whom nothing is
+    known: of no element and no resistance, a row after the characters' own. Elementwise."""
+    src, ability, dst = jnp.broadcast_arrays(*(jnp.asarray(v, I32) for v in (src, ability, dst)))
+    nobody = dict(_defence_of_nobody(w), present=0)
+    state = dict(state, **{f: jnp.append(state[f], jnp.asarray(v, state[f].dtype)) for f, v in nobody.items()})
+    dst = jnp.where(dst < 0, w.capacity, dst)
+    known, ab = gates.ability_row(w, ability)
+    weapon = ab["template"] == w("AbilityDef.TEMPLATE_WEAPON")
+    struck = jnp.where(weapon, strike_damage(w, state, ab, wielded(w, state, src), src, dst), 0)
+    ops = core.table(w, "ability_ops")
+    n = jnp.clip(ability, 0, core.rows(w, "abilities") - 1)
+    slot, kind, a100 = ops["opSlot"][n], ops["opKind"][n], ops["opA100"][n]                    # [..., most]
+    there = jnp.arange(kind.shape[-1]) < ops["count"][n][..., None]
+    strikes = (slot == w("AbilityOps.SLOT_HIT")) | ((slot == w("AbilityOps.SLOT_ABILITY")) & ~weapon[..., None])
+    hurts = (kind == w("AbilityOps.DAMAGE")) | (kind == w("AbilityOps.SIMPLE_DAMAGE"))
+    each = op_damage(w, state, ab["category"][..., None], kind, a100, src[..., None], dst[..., None])
+    return jnp.where(known, struck + jnp.where(there & strikes & hurts, each, 0).sum(axis=-1), 0)
+
+
+def crash_damage(w, d, state, src, bar, walls):
+    """What the first `walls` walls add to a throw of each character by each ability of a bar
+    (World.crashDamage), as they stand and were nothing else to move them on the way: [asked, slots,
+    capacity] of src [asked] and bar [asked, slots]; 0 for an ability that throws nobody.
+
+    A throw's way is its caster's and its target's alone and its length is the ability's, so the
+    way is walked once a target: straight runs from wall to wall (step.first_wall), and after each
+    what every ability's throw has left."""
+    b, rows = w.settings["balance"], core.rows(w, "abilities")
+    known, _ = gates.ability_row(w, bar)
+    ops = {c: v[jnp.clip(bar, 0, rows - 1)] for c, v in core.table(w, "ability_ops").items()}       # [asked, slots, most]
+    # The places of a row's ops that throw in any row of the content, on the host: a program asks no other
+    kinds, counts = (np.asarray(w.tables["ability_ops"][c]) for c in ("opKind", "count"))
+    throwing = (kinds == w("AbilityOps.BOUNCE")) & (np.arange(kinds.shape[1]) < counts[:, None])
+    # The steps within which a wall leaves the longest throw enough to crash, its whole pixels counted out
+    longest = max([0] + np.asarray(w.tables["ability_ops"]["opA100"])[throwing].tolist())
+    most = len(range(jmath.HUNDRED, longest + 1, jmath.HUNDRED)) - b["KB_CRASH_ABOVE"] + 1
+    px, py = _pixels(w, state)
+    from_x, from_y = px[src][:, None], py[src][:, None]
+    out = jnp.zeros(bar.shape + px.shape, I32)
+    if most <= 0:
+        return out
+    x, y = jnp.broadcast_arrays(px[None, :], py[None, :], from_x)[:2]                              # [asked, capacity]
+    d2, (hx, hy) = jmath.dist2(from_x, from_y, x, y), heading(w, x - from_x, y - from_y)
+    stepx, stepy = step.round_dir(w, hx), step.round_dir(w, hy)
+    left = [jnp.where((known & (ops["opKind"][..., k] == w("AbilityOps.BOUNCE")) & (k < ops["count"]))[..., None],
+                      thrown(w, jmath.div(ops["opA100"][..., k], jmath.HUNDRED)[..., None], ops["opB"][..., k][..., None], d2[:, None, :]), 0)
+            for k in np.flatnonzero(throwing.any(axis=0)).tolist()]
+    going = (d2 > 0) & step.walkable(w, d, x, y)
+    for _ in range(walls):
+        wall = step.first_wall(w, d, x, y, stepx, stepy, most)
+        going = going & (wall <= most)
+        ran = jnp.where(going, wall - 1, 0)
+        left = [v - ran[:, None, :] for v in left]
+        for v in left:
+            out = out + jnp.where(going[:, None, :] & (v >= b["KB_CRASH_ABOVE"]), jmath.share(v, b["KB_CRASH_FACTOR100"]), 0)
+        x, y = x + ran * stepx, y + ran * stepy
+        turns = step.turns_x(w, d, x + stepx, y, stepx, stepy)
+        stepx, stepy = jnp.where(turns, -stepx, stepx), jnp.where(turns, stepy, -stepy)
+    return out
 
 
 def emit_op(w, d, state, category, kind, a100, b, src, dst, ox, oy, key_, n, ok, on=None, ops=None):
@@ -217,18 +317,14 @@ def emit_op(w, d, state, category, kind, a100, b, src, dst, ox, oy, key_, n, ok,
     px, py = _pixels(w, state)
     tx, ty, s = px[t], py[t], jnp.clip(src, 0, C - 1)
 
-    # A drift's unit step, away from (ox, oy) or toward it, from where the target stands: the
-    # merge walks it a pixel at a time, its pixels a pulse times the pulses. A coordinate is below
-    # 2^14 (core.SIDE_MOST), so the step's numerator and the squares' sum stay within an int
+    # A drift's heading, away from (ox, oy) or toward it, from where the target stands: the
+    # merge walks it a pixel at a time, its pixels a pulse times the pulses
     toward = b != 0
     ddx, ddy = jnp.where(toward, ox - tx, tx - ox), jnp.where(toward, oy - ty, ty - oy)
-    dlen = jmath.isqrt(ddx * ddx + ddy * ddy)
-    dhx, dhy = heading(w, ddx, ddy)
-    # A push away from its caster (from its origin where it has none), the falloff times the
-    # distance taken from the basis, the product's fraction cut off: a root of the product's
-    # square, which the game takes in 64 bits (jmath.scaled_root, exact for the content's falloffs)
+    dhx, dhy = heading(w, ddx, ddy, jmath.rsqrt)
+    # A push away from its caster (from its origin where it has none)
     sx, sy = jnp.where(src < 0, ox, px[s]), jnp.where(src < 0, oy, py[s])
-    push = a - jmath.scaled_root(b, jmath.dist2(sx, sy, tx, ty), core.push_falloff(w.tables, O("BOUNCE")))
+    push = thrown(w, a, b, jmath.dist2(sx, sy, tx, ty))
     bdx, bdy = tx - sx, ty - sy
     # A teleport's place, refused on a tile it cannot stand on or one that acts on arrival: a
     # refused one does not compete
@@ -252,7 +348,7 @@ def emit_op(w, d, state, category, kind, a100, b, src, dst, ox, oy, key_, n, ok,
         (O("EQP_CATEGORY"), M("CATEGORY"), a, 0, 0, True),
         (O("EQP_CATEGORY_RESET"), M("CATEGORY"), -1, 0, 0, True),
         (O("VISIBILITY"), M("VISIBILITY"), jnp.where(a != 0, 1, 0), 0, 0, True),
-        (O("DRIFT"), M("DRIFT"), dhx, dhy, a * n, dlen != 0),
+        (O("DRIFT"), M("DRIFT"), dhx, dhy, a * n, (ddx != 0) | (ddy != 0)),
         (O("TELEPORT"), M("TELEPORT"), ox, oy, 0, teleportable),
         (O("BOUNCE"), M("KNOCK"), bdx, bdy, push, (push > 1) & ((bdx != 0) | (bdy != 0))),
     )
@@ -351,7 +447,7 @@ def start_cast(w, d, state, cast, number, target, row):
     """Casts judged and given a row, started: (state, the records of their start, merged at once).
 
     cast, number, target and row are per character. Each row taken is written from its template;
-    the caster's cooldown, its lock and its stop are written; its start effects emitted, but a
+    the caster's cooldown, its lock and its stop are written, and its first attack ends its protection; its start effects emitted, but a
     blink's that waits (blink_waits), and a buff's shares granted. A shot is aimed at its target
     and launched clear of its caster.
     """
@@ -379,13 +475,14 @@ def start_cast(w, d, state, cast, number, target, row):
     hx, hy = heading(w, px[t] - px[who], py[t] - py[who])
     off = jnp.minimum(A("SPAWN_OFFSET_PX"), jmath.distance(px[who], py[who], px[t], py[t]))
     gave = _granted(state, who, ab["hFactor100"], ab["sFactor100"], ab["iFactor100"])
-    sweep = (tp == T("WEAPON")) | (tp == T("DIRECT"))
+    direct = tp == T("DIRECT")
+    sweep = (tp == T("WEAPON")) | direct
     parts = jnp.maximum(1, ab["invPartition"])
     channel = tp == T("LOADING")
     remaining = jnp.where(point, ab["delayMs"],
                 jnp.where(channel, ab["loadTimeMs"],
                 jnp.where(tp == T("WEAPON"), jnp.maximum(tick, ab["lockTimeMs"]),
-                jnp.where(tp == T("DIRECT"), parts * jnp.maximum(1, ab["invIntervalMs"]),
+                jnp.where(direct, parts * jnp.maximum(1, ab["invIntervalMs"]),
                 jnp.where(tp == T("RADIUS"), jnp.maximum(1, ab["durationMs"]),
                 jnp.where(tp == T("EFFECT"), ab["delayMs"] + ab["durationMs"],
                 jnp.where(shot, launch_flight_ms(w, ab),
@@ -397,8 +494,8 @@ def start_cast(w, d, state, cast, number, target, row):
                       jnp.where(tp == T("LOADING"), 0, jnp.maximum(ab["intervalMs"], 1)))
     writes = {
         "abActive": 1, "abNumber": num, "abSrc": who, "abDst": tgt,
-        "abTargetX": jnp.where(point | blink | shot, px[t], state["abTargetX"]),
-        "abTargetY": jnp.where(point | blink | shot, py[t], state["abTargetY"]),
+        "abTargetX": jnp.where(point | blink | shot, px[t], jnp.where(direct, px[who], state["abTargetX"])),
+        "abTargetY": jnp.where(point | blink | shot, py[t], jnp.where(direct, py[who], state["abTargetY"])),
         "abDirX": jnp.where(shot, hx, state["abDirX"]),
         "abDirY": jnp.where(shot, hy, state["abDirY"]),
         "abPosX": jnp.where(shot, step.fixed(w, px[who]) + jmath.sra(hx * off, dshift - fp), state["abPosX"]),
@@ -414,7 +511,7 @@ def start_cast(w, d, state, cast, number, target, row):
         step.put(w, out, name, jnp.where(taken, value, state[name]))
     out["abHitMask"] = jnp.where(taken[:, None], False, state["abHitMask"])
 
-    # The caster: its cooldown, the lock its cast roots it for, and a fixed area's hold. A monster
+    # The caster: its cooldown, the lock its cast roots it for, and the hold of a cast that stands. A monster
     # bites at its kind's pace (biteMs) where that is slower than the swing's own, in a world that
     # holds monsters (a static choice)
     _, mine = gates.ability_row(w, number)
@@ -434,9 +531,11 @@ def start_cast(w, d, state, cast, number, target, row):
     locked =started & (mine["lockTimeMs"] > 0)
     hold = jnp.maximum(1, jmath.div(mine["lockTimeMs"], tick))
     lock = jnp.where(locked, jnp.maximum(state["lockTicks"], hold), state["lockTicks"])
-    lock = jnp.where(started & (mine["fix"] != 0), jnp.maximum(lock, w("World.FIXHOLD")), lock)
+    lock = jnp.where(started & (mine["holds"] != 0), jnp.maximum(lock, w("World.FIXHOLD")), lock)
     step.put(w, out, "lockTicks", lock)
     step.put(w, out, "moveDir", jnp.where(locked, w("Directions.NONE"), state["moveDir"]))
+    attacks = started & (mine["targeting"] == w("AbilityDef.TARGET_OFFENSIVE"))
+    step.put(w, out, "guardTicks", jnp.where(attacks, 0, state["guardTicks"]))
 
     # The start effects on the caster, but a blink's that waits: decide starts them as its wait ends
     me = jnp.arange(C, dtype=I32)
@@ -595,6 +694,14 @@ def use_item(w, d, state, using, slot):
 def sweep_reach(ab):
     """How far a sweep's box advances a step: the ability's whole reach shared among its steps."""
     return jnp.maximum(1, jmath.div(ab["invHeight"], jnp.maximum(1, ab["invPartition"])))
+
+
+def sweep_from(w, state, ab, x, y):
+    """Where each row's sweep or strike starts, in pixels, x and y its caster's: a sweep goes out from
+    where it was cast, wherever its caster was thrown since, a strike goes with its attacker. The one
+    answer for a row's boxes, its hits' source (decide) and what an agent sees of it (encode.casts)."""
+    direct = ab["template"] == w("AbilityDef.TEMPLATE_DIRECT")
+    return jnp.where(direct, state["abTargetX"], x), jnp.where(direct, state["abTargetY"], y)
 
 
 def per_ability(w, number, f):
@@ -791,7 +898,6 @@ def decide(w, d, state):
     fix_health = jnp.where(charging, state["health"][s], state["abFixHealth"])
     generic_ended = generic & ((remaining <= 0) | (fix & (state["health"][s] != fix_health)))
     ended = ended | (swing & swing_ended) | generic_ended
-    holds = ~ended & fix                                    # a fixed area's root, renewed
 
     # A point counts down to its blow; an area pulses as many times as are due
     acting = ~ended & (tp != T("LOADING")) & (tp != T("UNIVERSAL")) & ~swing
@@ -820,6 +926,8 @@ def decide(w, d, state):
     if timed_items:
         item, item_left, item_ended, item_ends, item_group = timed_rows(w, state, active, number, s, here, living)
         ended = jnp.where(item, item_ended, ended)
+    # A cast that stands holds its caster while its row lives, and renews nothing in the tick it ends
+    holds = known & ~ended & (ab["holds"] != 0)
 
     # The row's own fields
     writes = {
@@ -853,7 +961,8 @@ def decide(w, d, state):
     # A sweep's boxes, each target hit at the first that covers it
     left, right, up, down = body(w, state)
     c = lambda v: v[:, None]
-    first = sweep_first(w, c(state["abPhase"]), c(sx), c(sy), c(ab["invWidth"]), c(per_ability(w, number, sweep_reach)),
+    from_x, from_y = sweep_from(w, state, ab, sx, sy)
+    first = sweep_first(w, c(state["abPhase"]), c(from_x), c(from_y), c(ab["invWidth"]), c(per_ability(w, number, sweep_reach)),
                         c(done), c(count), px, py, left, right, up, down)
     swing_hit = sweeping[:, None] & legal & (first >= 0)
 
@@ -885,8 +994,8 @@ def decide(w, d, state):
     repeat = area_hit & (multi & pulsing)[:, None]
     sub = jnp.where(swing_hit, first + 1, jnp.where(repeat, pulses[:, None], 1))
     times = jnp.where(repeat, pulses[:, None], 1)
-    ox = jnp.where(point_hit, tx[:, None], sx[:, None])
-    oy = jnp.where(point_hit, ty[:, None], sy[:, None])
+    # Where a row's hits come from: a point's frozen place, a sweep's start, else its caster
+    ox, oy = c(jnp.where(counting, tx, from_x)), c(jnp.where(counting, ty, from_y))
     # Every hit of the tick from three sources that share no pair: a strike's, an area's or a
     # point's (hit), a shot's first contact and its second (hit1, hit2: the second never takes a
     # target the first took, nor does a shot strike, pulse or blow). Each pair's fields [rows,
@@ -903,7 +1012,7 @@ def decide(w, d, state):
              "hit": hit | c1 | c2}
     groups = []
 
-    # A fixed area's root on its caster, as a lock
+    # The hold of a cast that stands, on its caster, as a lock
     groups.append(records(w("Merge.LOCK"), s, s, key(w, rows, E("START"), s, E("STRIKE"), 0, 0),
                           w("World.FIXHOLD"), 0, 0, 1, active & holds))
 
@@ -958,16 +1067,10 @@ def hits(w, d, state, row, ability, src, dst, ox, oy, sub, n, hit, weapon, on):
                        key(w, row, sub, dst, E("ABILITY"), 0, 0), n, hit & ~weapon, on=on)
 
     # A weapon's strike: its damage from the attacker's strength, always throwing
-    eq = core.table(w, "equipment")
-    eq_rows = core.rows(w, "equipment")
-    item = state["eqpItem"][src]
-    k = jnp.clip(item, 0, eq_rows - 1)
-    armed = (item >= 0) & (item < eq_rows) & (eq["present"][k] != 0)
-    factor = jnp.where(armed, eq["dFactor100"][k], jmath.HUNDRED) + ab["dmgAddFactor100"]
+    held = wielded(w, state, src)
+    _, k, armed = held
     C = state["present"].shape[0]
-    t = jnp.clip(dst, 0, C - 1)
-    struck = damage(w, factor, state["strength"][src], attack_category(w, state, src, weapon_category(w, state, src)),
-                    state["category"][t], state["resistance"][t])
+    struck = strike_damage(w, state, ab, held, src, dst)
     strike = key(w, row, sub, dst, E("STRIKE"), 0, 0)
     strikes = hit & weapon
     groups.append(emit_damage(w, state, src, dst, struck, strike, 1, strikes, on=on))
@@ -1176,13 +1279,21 @@ def stun_gaps(w, state, groups):
     return gaps
 
 
+def _stride(w, way):
+    """One axis of a heading (1/65536) in the position's fixed point, rounded alike either way (Merge.heading)."""
+    down = w("World.DIR_SHIFT") - w("SimConfig.FP_SHIFT")
+    size = jmath.sra(jnp.abs(way) + jmath.shl(1, down - 1), down)
+    return jnp.where(way < 0, -size, size)
+
+
 def reduce(w, state, groups, gaps=None):
     """Each character's accumulators of a tick's records, each kind by its rule: {name: [characters]}.
 
     Each group is reduced as it is, kind by kind (_reduce), and the groups' reductions combined:
     sums, larger-ofs, each winner's largest key and its fields, a stun's gap key by attacker and the
     largest stun that lands, the maxima's and current values' rises, cuts and reaches, the floored
-    values' rises and falls, and the drift's rows, pulses, longest row and each turn's summed step.
+    values' rises and falls, and the drift's rows, pulses, and each turn's rows and their summed
+    headings.
     gaps, where given, are the stuns' gap keys of the whole tick (stun_gaps), for records that are
     only a part of it; else they are found from these.
     """
@@ -1262,15 +1373,15 @@ def reduce(w, state, groups, gaps=None):
     for name, writes in placed["WINNER"].items():
         winner(name)
 
-    # The drift: its rows, its rows of more than one pulse, its longest row, each turn's summed step
+    # The drift: its rows, its rows of more than one pulse, each turn's rows and their summed headings
     drift = of("DRIFT")
     acc["drifts"] = total(drift, ones)
     acc["drift pulses"] = total(kinded("DRIFT", lambda g: drift(g) & (g["n"] > 1)), ones)
-    acc["drift longest"] = most_of(drift, lambda g: g["c"])
     for k in range(core.bound(w, "drift_steps")):
         along = kinded("DRIFT", lambda g, k=k: drift(g) & (g["c"] > k))
-        acc["drift x %d" % k] = total(along, lambda g: step.round_dir(w, g["a"]))
-        acc["drift y %d" % k] = total(along, lambda g: step.round_dir(w, g["b"]))
+        acc["drift rows %d" % k] = total(along, ones)
+        acc["drift x %d" % k] = total(along, lambda g: _stride(w, g["a"]))
+        acc["drift y %d" % k] = total(along, lambda g: _stride(w, g["b"]))
     return acc
 
 
@@ -1279,10 +1390,10 @@ def reduce(w, state, groups, gaps=None):
 #: key and fields from the larger key (keys are unique, -1 none), a larger-of the larger, the
 #: stuns' given gap keys kept, a count or a sum added. A name none holds is refused, so an
 #: accumulator added later is never summed by default.
-COMBINE = (("win ", "winner"), ("stun gap key ", "given"), ("lock", "larger"), ("drift longest", "larger"),
+COMBINE = (("win ", "winner"), ("stun gap key ", "given"), ("lock", "larger"),
            ("hurt", "sum"), ("dealt", "sum"), ("sum ", "sum"), ("stun sets ", "sum"), ("stun gap ", "sum"),
            ("reached ", "sum"), ("up ", "sum"), ("down ", "sum"), ("lifts ", "sum"), ("drifts", "sum"),
-           ("drift pulses", "sum"), ("drift x ", "sum"), ("drift y ", "sum"))
+           ("drift pulses", "sum"), ("drift rows ", "sum"), ("drift x ", "sum"), ("drift y ", "sum"))
 
 
 def combine_rule(name):
@@ -1372,7 +1483,8 @@ def chunks(w, state, acc, streams, H, gaps):
     lax.while_loop takes H of every stream a turn, as many turns as the stream of the most set
     entries needs (none where none is set), each turn's records made (made(chunk) gives their
     groups), reduced on the tick's stun gap keys (gaps, stun_gaps) and combined (combine). A chunk
-    past a stream's last set entry repeats its last entry with its "hit" cleared."""
+    past a stream's last set entry repeats its last entry with its "hit" cleared. The loop starts
+    from acc computed at run time (computed_start)."""
     ranked = []
     for flat, made in streams:
         rank = jnp.cumsum(flat["hit"].astype(I32))
@@ -1390,7 +1502,31 @@ def chunks(w, state, acc, streams, H, gaps):
             made_here += made(g)
         return j + 1, combine(acc, reduce(w, state, made_here, gaps))
 
-    return lax.while_loop(lambda carry: carry[0] < turns, chunk, (jnp.int32(0), acc))[1]
+    return lax.while_loop(lambda carry: carry[0] < turns, chunk, (jnp.int32(0), computed_start(acc, state["tick"])))[1]
+
+
+def computed_start(start, witness):
+    """A loop's starting values, made at run time: the same tree, each leaf plus a zero the compiler
+    cannot see, by an expression of its own. For a loop that starts from constants.
+
+    A loop writes its carry in place. A card's compiler folds equal constant arrays into one, which
+    no loop may write over, and so copies it once for every array the loop starts with, each copy a
+    launch of its own, every time the loop is entered: 59 a tick for the merge's accumulators. An
+    array computed for the loop is taken over as it is. One zero shared by all would make equal
+    expressions, which are folded again, so each leaf takes the zero times a number of its own.
+
+    The witness is a whole number that is never negative (the tick, as jmath.float_zero's): a
+    negative one would change the values, not only the speed. With such a witness the zero is exact and
+    the values are start's whatever a compiler makes of this, so that only the speed rests on the
+    compiler. A leaf that is no whole number is refused, since it has no such zero here (notes/jax-speed.md,
+    *The merge's loop started from computed values*)."""
+    leaves, tree = jax.tree_util.tree_flatten(start)
+    leaves = [jnp.asarray(v) for v in leaves]
+    for v in leaves:
+        if v.dtype.kind not in "iu":
+            raise core.Refused("a loop's starting value of type %s has no run-time zero (pool.computed_start)" % v.dtype)
+    zero = jnp.minimum(witness, 0)
+    return jax.tree_util.tree_unflatten(tree, [v + (zero * (i + 1)).astype(v.dtype) for i, v in enumerate(leaves)])
 
 
 #: A hit pair's fields, in hits()'s order of its arguments.
@@ -1477,25 +1613,24 @@ def finish(w, d, state, acc):
 
 
 def walk(w, d, out, bits, acc, walking):
-    """The drifts' walk, a pixel a turn (Merge.walk): turn k moves each axis by the sign of the
-    summed unit steps of the rows longer than k, x tested first and then y from the new x, so a
-    character pinned against a wall slides along it. Each turn's direction is a sum the reduction
-    made before the walk; the turns are written out to the content's longest (Bounds.driftSteps),
-    and a turn past a character's own longest row moves it nowhere."""
+    """The drifts' walk, a pixel a turn (Merge.walk): turn k moves by the mean of the headings of
+    the rows longer than k, in the position's fixed point, so as far in every direction. x is tested
+    first and then y from the new x, so a character pinned against a wall slides along it. Each
+    turn's rows and their sums the reduction made before the walk; the turns are written out to the
+    content's longest (Bounds.driftSteps),
+    and a turn past a character's own longest row, which no row is, moves it nowhere."""
     M = lambda name: w("Merge." + name)
     bits = bits | jnp.where(walking & ((acc["drifts"] > 1) | (acc["drift pulses"] > 0)), jmath.shl(1, M("BIT_DRIFT")), 0)
-    x, y = step.pixel(w, out["posX"]), step.pixel(w, out["posY"])
-    pos_x, pos_y = out["posX"], out["posY"]
+    x, y = out["posX"], out["posY"]
     for k in range(core.bound(w, "drift_steps")):
-        turn = walking & (k < acc["drift longest"])
-        nx, ny = x + jnp.sign(acc["drift x %d" % k]), y + jnp.sign(acc["drift y %d" % k])
-        go = turn & step.walkable(w, d, nx, y)
-        pos_x, x = jnp.where(go, step.fixed(w, nx), pos_x), jnp.where(go, nx, x)
-        go = turn & step.walkable(w, d, x, ny)
-        pos_y, y = jnp.where(go, step.fixed(w, ny), pos_y), jnp.where(go, ny, y)
+        rows = acc["drift rows %d" % k]
+        nx, ny = (at + jmath.div(acc["drift %s %d" % (axis, k)], rows) for axis, at in (("x", x), ("y", y)))
+        turn = walking & (rows > 0)
+        x = jnp.where(turn & step.walkable(w, d, step.pixel(w, nx), step.pixel(w, y)), nx, x)
+        y = jnp.where(turn & step.walkable(w, d, step.pixel(w, x), step.pixel(w, ny)), ny, y)
     out = dict(out)
-    step.put(w, out, "posX", pos_x)
-    step.put(w, out, "posY", pos_y)
+    step.put(w, out, "posX", x)
+    step.put(w, out, "posY", y)
     return bits, out
 
 

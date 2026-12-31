@@ -39,7 +39,7 @@ from .core import Refused, Static
 WINNER_NONE, WINNER_DRAW = 0, -1
 
 
-def split(export, count=None, hit_chunk=None, own_records=None):
+def split(export, count=None, hit_chunk=None, own_records=None, critic=True):
     """The environment's (static, data): for the game's door, `count` worlds stepped together
     (their seeds move on by count at each reset); with no count, one world for the one world's
     door. Each slot is a learner, a trained opponent (policy_actor) or a built-in bot the package
@@ -48,7 +48,8 @@ def split(export, count=None, hit_chunk=None, own_records=None):
     its policy at its rate (policy_actor with its runner), and its runner every tick (runner_actor),
     the decider before its runner (tick_actors). In the macro layout the learners' macro runner is an
     actor of every tick, and a trained opponent of the primitive layout plays beside them, encoding its
-    own observation and mask in its layout from the tick's facts (policy_actor's encodes)."""
+    own observation and mask in its layout from the tick's facts (policy_actor's encodes). critic: whether
+    the critic's state is made and handed; without it no program holds it, and what is handed names none."""
     # A built-in bot the package does not take, by its name: an export read with its reach unchecked
     # (a test's) is refused here as the reach refuses it
     missing = core.unported(None, None, export.scenario["roles"])
@@ -85,14 +86,15 @@ def split(export, count=None, hit_chunk=None, own_records=None):
             bots_of.setdefault((a.name, a.rate, a.first), []).append(a)
         else:
             raise Refused("%s: slot %d is played by %r, which the package does not take" % (export.path, slot, role))
-    # One actor a bot over all the slots it plays (its rate and fresh words theirs too): its part one
-    # body, mapped over them (bots.act)
+    # One actor a bot's body (bots.body_of) over all the slots it plays (its rate, fresh words and reads
+    # theirs too), each with its master: its part one body, mapped over them (bots.act)
     for (name, rate, first), group in bots_of.items():
-        actors.append(actor("bot", tuple(a.slots[0] for a in group), rate, (), name=name, first=first))
+        actors.append(actor("bot", tuple(a.slots[0] for a in group), rate, group[0].reads, name=name, first=first,
+                            masters=tuple(a.masters[0] for a in group)))
     if runner is not None:
         actors.append(runner_actor(tuple(learners), runner))
     static = Static(world=w, observation=o, reward=r, learners=learners, opponents=opponents, actors=actors,
-                    runner=runner, count=None if count is None else int(count))
+                    runner=runner, count=None if count is None else int(count), critic=bool(critic))
     data = {"world": wd, "observation": od, "reward": rd, "opponents": tuple(opponent_data)}
     return static, data
 
@@ -107,12 +109,14 @@ POINTS_ALONE = ("dom", "ctf")
 class Tick(NamedTuple):
     """What the actors of a tick read of the state as it stands before that tick's orders, computed
     once and shared by every actor and by the tick's orders (sees): the state's facts (encode.facts),
-    every agent's observation as floats [agents, obs] and the mask [agents, actions], each None where
-    no actor of the decision reads it (an actor's reads), and who sees whom. On a decision's first
-    tick each is what the decision before handed (the carry), never computed again."""
+    the observation as floats [readers, obs] and the mask [readers, actions] of the slots whose actor
+    reads them (readers), each None where no actor of the decision reads it, and who sees whom. The
+    rows lie in the readers' order, not by slot, and JAX clamps an index past them without a word, so
+    slot_rows alone takes one (check_jaxenv's READ_ROWS). On a decision's first tick each is what the
+    decision before made (the carry, first_tick), never computed again."""
     facts: object
-    obs: object
-    mask: object
+    read_obs: object
+    read_mask: object
     sees: object
 
 
@@ -166,24 +170,27 @@ def bot_actor(slot, role, record, frame_skip, where):
     """A built-in bot of slot `slot` (its role names it, as Bots.byName takes it) as an actor: one of
     core.PORTED's bots (split refused any other, core.unported), each a part of bots.py. It decides at its
     role's rate, the environment's (the game asks a built-in bot at no other), on the tick's sight
-    alone. Its record is the export's memory layout for its slot (record), whose names must be the
-    bot's own words (bots.words: skillup's followed by its inner bot's), none where it keeps none;
-    the layout's first values are its fresh words."""
-    name = str(role["policy"])
+    and what its bot reads besides (bots.reads). Its record is the export's memory layout for its slot
+    (record), whose names must be the bot's own words (bots.words: skillup's followed by its inner bot's), none where it keeps none;
+    the layout's first values are its fresh words. Its name is the bot's body and its masters the slot
+    the role names (bots.body_of)."""
+    name, master = bots.body_of(str(role["policy"]))
     words = bots.words(name)
     names = () if record is None else tuple(record.names)
     if names != words:
         raise Refused("%s: slot %d's record is %s, not the %s bot's %s" % (where, slot, list(names), name, list(words)))
-    return actor("bot", (slot,), int(role.get("rate", frame_skip)), (), name=name,
+    return actor("bot", (slot,), int(role.get("rate", frame_skip)), bots.reads(name), name=name, masters=(master,),
                  first=() if record is None else tuple(int(v) for v in record.first))
 
 
 def _bot_act(a, s, d, state, tick, memory, hidden, k):
     """A built-in bot's decisions on a tick for every slot it plays (bots.act), from the state before
-    it and the tick's sight: their world actions, and their records after it where it keeps one."""
+    it, the tick's sight and, where the bot reads them, its facts: their world actions, and their
+    records after it where it keeps one."""
     recs = (jnp.stack([memory[slot] for slot in a.slots]) if a.first
             else jnp.zeros((len(a.slots), 0), jnp.int32))
-    actions, recs = bots.act(s.world, d["world"], state, tick.sees, s.world.scenario["frameSkip"], a.name, a.slots, recs)
+    actions, recs = bots.act(s.world, d["world"], state, tick.sees, s.world.scenario["frameSkip"], a.name, a.slots, a.masters, recs,
+                             tick.facts)
     if a.first:
         memory = {**memory, **{slot: recs[i] for i, slot in enumerate(a.slots)}}
     return memory, hidden, {slot: actions[i] for i, slot in enumerate(a.slots)}
@@ -193,14 +200,15 @@ def _policy_act(a, s, d, state, tick, memory, hidden, k):
     """A trained opponent's decision on a tick (policy.decide): its world action, its record and
     hidden state after it."""
     slot, o, od = a.slots[0], s.observation, d["observation"]
-    t = d["opponents"][a.opponent]
+    t, who = d["opponents"][a.opponent], (slot,)
     if a.encodes:
-        seen, allowed = encode.floats(*encode.observation(o, od, state, tick.facts)), encode.mask(o, od, state, tick.facts)
+        seen, allowed = encode.floats(*encode.observation(o, od, state, tick.facts, who)), encode.mask(o, od, state, tick.facts, who)
     else:
-        seen, allowed = tick.obs, tick.mask
-    obs = policy.in_file_layout(seen[slot], t["project"] if a.lenient else None)
-    mask = encode.mask_as(o, od, state, allowed, a.progression)[slot]
-    choice, words, h = policy.decide(s.opponents[a.opponent][1], t, a.sampling, obs, mask, memory[slot], hidden[slot])
+        seen, allowed = slot_rows(s, tick, slot)
+    obs = policy.in_file_layout(seen[0], t["project"] if a.lenient else None)
+    mask = encode.mask_as(o, od, state, allowed, who, a.progression)[0]
+    choice, words, h = policy.decide(s.opponents[a.opponent][1], t, a.sampling, obs, mask, memory[slot], hidden[slot],
+                                     state["tick"])
     return {**memory, slot: words}, {**hidden, slot: h}, {slot: encode.to_world_action(s.observation, state, slot, choice)}
 
 
@@ -218,12 +226,14 @@ def _macro_policy_act(a, s, d, state, tick, memory, hidden, k):
     # write (macro.end_words; macro_test holds them apart)
     num, den = macro.slot_observation(m, o, od, state, f, slot, rec)
     rec = macro.end(m, o.world, rec, num, den, slot)
-    v, ids = macro.observed_view(o, od, state, f, slot), encode.others(o, state)[slot]
-    b = macro.base(o, od, state, f, a.progression)[slot]
+    who = (slot,)
+    v, ids = macro.observed_view(o, od, state, f, slot), encode.others(o, state, who)[0]
+    b = macro.base(o, od, state, f, who, a.progression)[0]
     mask = macro.final_mask(m, o, od, state, v, ids, b, slot, rec)
     obs = policy.in_file_layout(encode.floats(num, den), t["project"] if a.lenient else None)
     n = len(policy.RECORD)
-    choice, words, h = policy.decide(s.opponents[a.opponent][1], t, a.sampling, obs, mask, rec[:n], hidden[slot])
+    choice, words, h = policy.decide(s.opponents[a.opponent][1], t, a.sampling, obs, mask, rec[:n], hidden[slot],
+                                     state["tick"])
     rec = macro.decide(m, o, od, state, v, ids, b, slot, rec.at[:n].set(words), choice)
     return {**memory, slot: rec}, {**hidden, slot: h}, {}
 
@@ -322,16 +332,46 @@ def _reads(s):
     return frozenset(r for a in s.actors for r in a.reads)
 
 
+def readers(s):
+    """The slots whose actor reads a tick's observation or mask (its reads), in slot order: whose rows a
+    Tick holds, on every tick, and so whose the next decision's first tick takes from this one's end."""
+    return tuple(sorted(slot for a in s.actors if {"obs", "mask"} & set(a.reads) for slot in a.slots))
+
+
+def observed(s):
+    """The slots whose observation and mask are made of the state a decision leaves: the learners, who
+    are handed them, and the readers of the next decision's first tick. Nobody reads another's."""
+    return tuple(sorted({*s.learners, *readers(s)}))
+
+
+def places(who, slots):
+    """Where these slots' rows lie among the observers who (encode's)."""
+    return tuple(who.index(slot) for slot in slots)
+
+
+def slot_rows(s, tick, slot):
+    """The observation and the mask a Tick holds of one slot, each its one row, [1, ...]. The one place that takes a
+    row of a Tick: the slot is found among the readers while the program is traced, so a slot whose
+    actor reads none fails there."""
+    row = encode.rows_of(places(readers(s), (slot,)))
+    return tick.read_obs[row], tick.read_mask[row]
+
+
+def first_tick(carry):
+    """The Tick of a decision's first tick: what the decision before made of the state (_begin)."""
+    return Tick(carry.get("facts"), carry.get("read_obs"), carry.get("read_mask"), carry["sees"])
+
+
 def tick_of(s, d, state):
     """A later tick's Tick (a segment's that is not the decision's first), of the state before its
     orders: the facts made once (encode.facts, their one owner: who sees whom, which the orders
     take, among them), and what the actors read of them."""
     o, od = s.observation, d["observation"]
-    reads = _reads(s)
+    reads, who = _reads(s), readers(s)
     f = encode.facts(o, od, state)
     return Tick(f if "facts" in reads else None,
-                encode.floats(*encode.observation(o, od, state, f)) if "obs" in reads else None,
-                encode.mask(o, od, state, f) if "mask" in reads else None, f.sees)
+                encode.floats(*encode.observation(o, od, state, f, who)) if "obs" in reads else None,
+                encode.mask(o, od, state, f, who) if "mask" in reads else None, f.sees)
 
 
 def winner(s, st):
@@ -374,45 +414,44 @@ def winner(s, st):
 
 def observe(s, d, st, memory=None):
     """What a state hands every agent: the observation's floats [agents, obsPairs], the mask
-    [agents, actions], the critic's floats [criticPairs], and who sees whom, which the order block
-    of the decision's first tick judges the agents' casts by. The state's facts (who sees whom,
+    [agents, actions], the critic's floats [criticPairs] (None where the split makes none), and who
+    sees whom, which the order block of the decision's first tick judges the agents' casts by. The state's facts (who sees whom,
     what each perceives of each, the casts) are made once here and handed to all four, on the map
     the state's episode plays (world_view). memory: the records by slot, which the macro layout's
     observation and mask are of (_observed); a start's where it is None."""
-    obs, mask, critic, f, _ = _observed(s, d, st, memory)
+    obs, mask, critic, f, _ = _observed(s, d, st, encode.everyone(s.world), memory)
     return obs, mask, critic, f.sees
 
 
-def _observed(s, d, st, memory=None, ending=None):
-    """observe's four, with the state's facts whole in place of who sees whom, and the records by
-    slot after them. In the macro layout the runners' records (a start's fresh ones where memory is
+def _observed(s, d, st, who, memory=None, ending=None):
+    """observe's four of the observers who (the learners among them), with the state's facts whole in
+    place of who sees whom, and the records by slot after them. In the macro layout the runners' records (a start's fresh ones where memory is
     None) are ended on this state (macro.end, MacroRunner.end: whether the next decision is a
-    decision point), where ending says or every one where it is None, and every agent is handed the
+    decision point), where ending says or every one where it is None, and each observer is handed the
     macro layout's observation and final mask of them. The observation end compares is the one
     handed: end writes no word the observation's macro block reads (macro.observe, the goal's)."""
     o, od = s.observation, world_view(s, d, st)["observation"]
     f = encode.facts(o, od, st)
+    critic = encode.floats(*encode.critic(o, od, st, f)) if s.critic else None
     if s.runner is None:
-        obs = encode.floats(*encode.observation(o, od, st, f))
-        critic = encode.floats(*encode.critic(o, od, st, f))
-        return obs, encode.mask(o, od, st, f), critic, f, memory
+        obs = encode.floats(*encode.observation(o, od, st, f, who))
+        return obs, encode.mask(o, od, st, f, who), critic, f, memory
     m, w = s.runner, o.world
     if memory is None:
         memory = {slot: fresh(s, d, st) for slot, fresh in records(s)}
-    agents, learners = range(w.agents), tuple(s.learners)
+    learners = tuple(s.learners)
     # A slot no learner plays is handed what the environment's runner for it hands, made and ended at
     # the reset and never decided after (SagaEnv's runners): no goal, at a decision point, a fresh
     # record's; its own player's runner is its actor's
-    recs = jnp.stack([memory[a] if a in learners else macro.fresh(m) for a in agents])
-    num, den = macro.observation(m, o, od, st, f, recs)
-    ended = jnp.stack([macro.end(m, w, recs[a], num[a], den[a], a) if a in learners else recs[a] for a in agents])
+    recs = jnp.stack([memory[a] if a in learners else macro.fresh(m) for a in who])
+    num, den = macro.observation(m, o, od, st, f, who, recs)
+    ended = jnp.stack([macro.end(m, w, recs[k], num[k], den[k], a) if a in learners else recs[k] for k, a in enumerate(who)])
     if ending is not None:
         ended = jnp.where(ending, ended, recs)
-    b, ids = macro.base(o, od, st, f), encode.others(o, st)
-    mask = jax.vmap(lambda a, rec: macro.final_mask(m, o, od, st, macro.observed_view(o, od, st, f, a), ids[a], b[a], a, rec))(
-        jnp.arange(w.agents, dtype=jnp.int32), ended)
-    critic = encode.floats(*encode.critic(o, od, st, f))
-    return encode.floats(num, den), mask, critic, f, {**memory, **{a: ended[a] for a in learners}}
+    b, ids = macro.base(o, od, st, f, who), encode.others(o, st, who)
+    mask = jax.vmap(lambda k, a, rec: macro.final_mask(m, o, od, st, macro.observed_view(o, od, st, f, a), ids[k], b[k], a, rec))(
+        jnp.arange(len(who), dtype=jnp.int32), jnp.asarray(who, jnp.int32), ended)
+    return encode.floats(num, den), mask, critic, f, {**memory, **{a: ended[k] for k, a in enumerate(who) if a in learners}}
 
 
 def _decided(s, d, st, f, memory, actions):
@@ -421,12 +460,14 @@ def _decided(s, d, st, f, memory, actions):
     it. The learners' own slots step no action of theirs; the runner gives their world actions
     (runner_actor)."""
     m, o, od = s.runner, s.observation, d["observation"]
-    b, ids = macro.base(o, od, st, f), encode.others(o, st)
+    who = tuple(s.learners)
+    b, ids = macro.base(o, od, st, f, who), encode.others(o, st, who)
 
-    def one(slot, rec, a):
-        return macro.decide(m, o, od, st, macro.observed_view(o, od, st, f, slot), ids[slot], b[slot], slot, rec, a)
-    slots = jnp.asarray(s.learners, jnp.int32)
-    recs = jax.vmap(one)(slots, jnp.stack([memory[slot] for slot in s.learners]), jnp.asarray(actions, jnp.int32))
+    def one(k, slot, rec, a):
+        return macro.decide(m, o, od, st, macro.observed_view(o, od, st, f, slot), ids[k], b[k], slot, rec, a)
+    slots = jnp.asarray(who, jnp.int32)
+    recs = jax.vmap(one)(jnp.arange(len(who), dtype=jnp.int32), slots, jnp.stack([memory[slot] for slot in who]),
+                         jnp.asarray(actions, jnp.int32))
     return {**memory, **{slot: recs[k] for k, slot in enumerate(s.learners)}}
 
 
@@ -475,21 +516,26 @@ def tick_actors(s):
 
 
 def _begin(s, d, st, seed_low, seed_high, memory=None, ending=None):
-    """A world's carry at a start, or after a decision: the state, the seed, what the state hands
-    every agent (who sees whom included, for the next decision's order block; the state's facts
-    whole where an actor reads them), every record by slot (records' fresh words at a start, else
+    """A world's carry at a start, or after a decision, and what its learners are handed there, both of
+    one observing of the state (_observed). The carry: the state, the seed, who sees whom for the next
+    decision's order block, what the actors read of the state on that decision's first tick (the rows
+    of its observation and mask for the slots that read them, readers; its facts whole where an actor
+    reads them) and nothing where none reads, every record by slot (records' fresh words at a start, else
     memory, the macro runners' ended on the state where ending says, _observed) and each trained
     opponent's fresh hidden state by slot. Every program of the doors traces it, so a compile cache
     JAX would serve wrong is refused here too, when it was set after the split
     (core.refuse_untrusted_cache)."""
     core.refuse_untrusted_cache()
-    obs, mask, critic, f, memory = _observed(s, d, st, memory, ending)
-    carry = {"state": st, "seed_low": seed_low, "seed_high": seed_high, "obs": obs, "mask": mask, "critic": critic,
+    obs, mask, critic, f, memory = _observed(s, d, st, observed(s), memory, ending)
+    carry = {"state": st, "seed_low": seed_low, "seed_high": seed_high,
              "sees": f.sees, "memory": {slot: fresh(s, d, st) for slot, fresh in records(s)} if memory is None else memory,
              "hidden": {slot: policy.hidden_fresh(p) for slot, p in s.opponents}}
     if "facts" in _reads(s):
         carry["facts"] = f
-    return carry
+    if readers(s):
+        row = encode.rows_of(places(observed(s), readers(s)))
+        carry["read_obs"], carry["read_mask"] = obs[row], mask[row]
+    return carry, _handed(s, observed(s), obs, mask, critic)
 
 
 def start_entry(s, d, seed_low, seed_high):
@@ -596,14 +642,24 @@ def world_view(s, d, st):
 
 def _reset(s, d, seed_low, seed_high):
     """A fresh episode of one world's seed (two words): the carry, and what the learners are handed."""
-    carry = _begin(s, d, start_of(s, d, seed_low, seed_high), seed_low, seed_high)
-    return carry, handed(s, carry)
+    return _begin(s, d, start_of(s, d, seed_low, seed_high), seed_low, seed_high)
 
 
-def handed(s, carry):
-    """What the learners are handed: their observations and masks, and the critic's state."""
-    learners = jnp.asarray(s.learners, jnp.int32)
-    return {"obs": carry["obs"][learners], "mask": carry["mask"][learners], "critic": carry["critic"]}
+def _handed(s, who, obs, mask, critic):
+    """What the learners are handed of an observing of the observers who: their observations and masks,
+    and the critic's state where the split makes it."""
+    row = encode.rows_of(places(who, s.learners))
+    hand = {"obs": obs[row], "mask": mask[row]}
+    return dict(hand, critic=critic) if s.critic else hand
+
+
+def handed(s, d, carry):
+    """What a carry's state hands the learners, observed afresh: what the reset or the decision that
+    gave the carry handed beside it, which the carry does not hold. A macro runner's record was ended
+    on the state when it was reached, so none is ended here again (_observed's ending)."""
+    who = tuple(s.learners)
+    obs, mask, critic, _, _ = _observed(s, d, carry["state"], who, carry["memory"], jnp.bool_(False))
+    return _handed(s, who, obs, mask, critic)
 
 
 def tick_body(s, w, wd, joint):
@@ -720,7 +776,7 @@ def _decision(s, d, carry, actions, following):
         # The segment's first tick: the actors due decide on what the tick hands them (the
         # decision's first, what the decision before handed), their actions joined to the tick's
         if k == 0:
-            tick = Tick(carry.get("facts"), carry["obs"], carry["mask"], carry["sees"])
+            tick = first_tick(carry)
             given = joint
         else:
             tick, given = tick_of(s, dv, state), jnp.full((w.capacity,), w("Actions.NOOP"), jnp.int32)
@@ -752,11 +808,11 @@ def _decision(s, d, carry, actions, following):
         rewards = jnp.where(waiting, jnp.zeros_like(rewards), rewards)
     if following is None and s.runner is None:
         # The ended episode left for the library: what the reached state hands, the memory carried
-        out = _begin(s, d, nxt, carry["seed_low"], carry["seed_high"])
+        out, hand = _begin(s, d, nxt, carry["seed_low"], carry["seed_high"])
         out["hidden"], out["memory"] = hidden, memory
     elif following is None:
         # The same, the runners' records ended on the reached state, a waiting world's kept
-        out = _begin(s, d, nxt, carry["seed_low"], carry["seed_high"], memory, ~waiting)
+        out, hand = _begin(s, d, nxt, carry["seed_low"], carry["seed_high"], memory, ~waiting)
         out["hidden"] = hidden
     else:
         # The reset inside the decision that ended the episode, from the next episode's words
@@ -764,14 +820,14 @@ def _decision(s, d, carry, actions, following):
         low, high = jnp.where(done, low, carry["seed_low"]), jnp.where(done, high, carry["seed_high"])
         after = jax.tree_util.tree_map(lambda a, b: jnp.where(done, a, b), start_of(s, d, low, high), nxt)
         if s.runner is None:
-            out = _begin(s, d, after, low, high)                                 # the records and hidden states fresh
+            out, hand = _begin(s, d, after, low, high)                           # the records and hidden states fresh
             out["hidden"] = jax.tree_util.tree_map(lambda f, c: jnp.where(done, f, c), out["hidden"], hidden)
             out["memory"] = jax.tree_util.tree_map(lambda f, c: jnp.where(done, f, c), out["memory"], memory)
         else:
             # The runners' records fresh where the episode ended, carried where not, then the learners'
             # ended on the state handed (_observed); a trained opponent's hidden state fresh where it ended
             fresh = {slot: f(s, d, after) for slot, f in records(s)}
-            out = _begin(s, d, after, low, high, jax.tree_util.tree_map(lambda f, c: jnp.where(done, f, c), fresh, memory))
+            out, hand = _begin(s, d, after, low, high, jax.tree_util.tree_map(lambda f, c: jnp.where(done, f, c), fresh, memory))
             out["hidden"] = jax.tree_util.tree_map(lambda f, c: jnp.where(done, f, c), out["hidden"], hidden)
     learners = jnp.asarray(s.learners, jnp.int32)
     # Each trained opponent's choice as its record holds it after the decision's first tick, as the
@@ -779,6 +835,6 @@ def _decision(s, d, carry, actions, following):
     chose = jnp.stack([first[slot][policy.LAST] for slot, _ in s.opponents]) if s.opponents else jnp.zeros((0,), jnp.int32)
     ended = {"kills": nxt["kills"][learners], "deaths": nxt["deaths"][learners], "damage": nxt["dmgDealtTotal"][learners],
              "team": nxt["team"][learners], "type": nxt["type"][learners], "decisions": jmath.div(nxt["tick"], fs)}
-    back = dict(handed(s, out), reward=rewards[learners], terminated=terminated, truncated=truncated, done=done,
+    back = dict(hand, reward=rewards[learners], terminated=terminated, truncated=truncated, done=done,
                 winner=won, opponents=chose, ended=ended)
     return out, back

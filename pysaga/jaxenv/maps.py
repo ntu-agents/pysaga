@@ -23,6 +23,8 @@ rows) are a table's shape and a loop's bound alone. check_jaxenv refuses a read 
 cols or rows past this module and core.py, where the static part is made.
 """
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 from jax import lax
@@ -110,6 +112,48 @@ def _points(m, most):
             for kind, cols in kinds(m).items()}
 
 
+#: The point kinds that act on whoever steps onto their block, each with its sign in points_by_block.
+FIRED = {"bounce": 1, "teleport": -1}
+
+
+@table("points_by_block")
+def _points_by_block(m, most):
+    """The bounce or teleport point on each block, a signed byte: 0 for none, the point's row in its
+    kind's list plus 1, positive for a bounce and negative for a teleport (FIRED). point_on alone
+    reads it, so the form is known to these two functions and nowhere else.
+
+    The game walks a kind's list and takes the first point whose block is the pixel's (World.pointAt).
+    One answer a block is the same because a block never holds two points: the map's compiler refuses
+    a second point of any type on a cell (MapCompiler, "another point stands on"), and a cell is a
+    block. So two points on one block are refused here, never chosen between, since a table that
+    chose would hide that the game's rule had changed. Refused as well: a point off the map, a row
+    past what the byte holds (the bound map_points at its present most fits it exactly), and lists
+    that do not lie where the terrain's trigger flags do, the export's other account of the same
+    tiles. By a ValueError, as pads'."""
+    if "points" not in m:
+        return None
+    trigger = np.asarray(m["terrain"]["trigger"]) != 0
+    out, last = np.zeros(trigger.shape, np.int8), int(np.iinfo(np.int8).max)
+    for kind, sign in FIRED.items():
+        p = m["points"].get(kind)
+        if not p:
+            continue
+        xs, ys = (np.asarray(jmath.sra(np.asarray(p[c], np.int32), m["shift"])) for c in ("x", "y"))
+        for k in np.flatnonzero(p["present"]):
+            bx, by = int(xs[k]), int(ys[k])
+            where = "the map's %s point %d on block (%d, %d)" % (kind, k, bx, by)
+            if k + 1 > last:
+                raise ValueError("%s: a row past the %d a block's byte holds" % (where, last))
+            if not (0 <= by < out.shape[0] and 0 <= bx < out.shape[1]):
+                raise ValueError("%s lies off the map's %d by %d blocks" % (where, out.shape[1], out.shape[0]))
+            if out[by, bx]:
+                raise ValueError("%s: another point stands there, and the game lets one alone stand on a block" % where)
+            out[by, bx] = sign * (k + 1)
+    for by, bx in np.argwhere((out != 0) != trigger):
+        raise ValueError("block (%d, %d): the map's point lists and its trigger flags disagree on whether it acts on whoever arrives" % (bx, by))
+    return jnp.asarray(out)
+
+
 @table("stock")
 def _stock(m, most):
     """The shops' stock, a flag a shop and an item row."""
@@ -125,7 +169,7 @@ def _stock(m, most):
 #: nav_near[i_t, i_b / 2], a byte for two walkers, the even one's in its low four bits: the
 #: neighbours (N, E, S, W, a bit each) one block nearer t by NavField; safe_keys (int32, i_t * W +
 #: i_b, ascending) and safe_masks (its four bits) for each pair where SafeRoute's differ from
-#: nav_near's (maps.safe_near); through_reach[i_t, i_b / 8] whether t is reached from b through the
+#: nav_near's (maps.safe_near), on a map with a bounce or teleport tile (pads); through_reach[i_t, i_b / 8] whether t is reached from b through the
 #: map's pads, a bit, on a map with a teleport; plain_part[y, x], int16: the 4-connected part of plain
 #: ground (no trigger) a block is in, -1 elsewhere (NavGrid.plainParts, safe_route's). The export writes them by role (Export.walks): none
 #: for learners and primitive policies, the nav three where something walks by NavField, all where
@@ -161,11 +205,12 @@ def _walking(name):
 #: and past every key where its list of keys is shorter, so each map's keys stay ascending.
 WALKING_PADS = {"nav_part": -1, "nav_index": -1, "plain_part": -1, "safe_keys": np.iinfo(np.int32).max}
 
-#: The walking tables a map may lack where another of its set has them, each taken as its pad alone
-#: there: through_reach is written only for a map with a teleport, and on one without, nothing is
-#: reached through a pad (all false), Java's answer (Goals.reaches asks SafeRoute.reachable only
-#: where the map has a teleport).
-WALKING_ABSENT = ("through_reach",)
+#: The walking tables a map may lack where another of its set has them, each by the point kinds a map
+#: holds one of to have it, and taken as its pad alone where it has none. through_reach: on a map with
+#: no teleport nothing is reached through a pad (all false), Java's answer (Goals.reaches asks
+#: SafeRoute.reachable only where the map has a teleport). safe_keys and safe_masks: on a map with
+#: neither tile the safe field is NavField's, so no pair differs (every key past the end).
+WALKING_ABSENT = {"through_reach": ("teleport",), "safe_keys": ("bounce", "teleport"), "safe_masks": ("bounce", "teleport")}
 
 for _name in WALKING:
     table(_name, WALKING_PADS.get(_name, 0))(_walking(_name))
@@ -200,24 +245,37 @@ def tables(m, most, walks):
 def has(d, name):
     """Whether the world's map holds the table: known statically, from the data's structure. A
     walking table is held where a stepped walker of the world reads it (read_by) and the export wrote it
-    (through_reach only on a map with a teleport)."""
+    (through_reach only on a map with a teleport, safe_keys and safe_masks on one with pads)."""
     return name in d["map"]
+
+
+def pads(d):
+    """Whether a map of the world holds a tile that moves whoever steps on it (a bounce or a teleport),
+    known statically: whether it holds the safe walk's keys, which the export writes for no other map
+    (WalkTables). On a world with none the walk round pads is the monsters', and nothing more is
+    computed. Never asked of the point lists: those name every kind on every map (COUNTED). Refused
+    where the world holds no safe table at all, plain_part being written wherever something walks
+    safe, since the keys' absence would there say nothing of the map; by a ValueError, as stacked's,
+    since core.py, whose Refused the package's refusals are, reads this module."""
+    if not has(d, "plain_part"):
+        raise ValueError("a walk round pads in a world that holds no safe walking table: none of its walkers is written as SAFE")
+    return has(d, "safe_keys")
 
 
 def padded_absent(w, d, name):
     """Whether a set of maps holds the table `name` of WALKING_ABSENT and some map of it lacks its
-    own, so it is that map's pad there (stacked): through_reach where a map of the set has a teleport
-    and another has none. On the host, from the set's teleport points."""
-    if name not in d["map"] or "teleport" not in w.points:
+    own, so it is that map's pad there (stacked). On the host, from the set's points of the kinds the
+    table is written for."""
+    if name not in d["map"] or count(w) == 1:
         return False
-    held = np.asarray(d["map"]["points"]["teleport"]["present"]) != 0
-    return held.ndim == 2 and bool(held.any(axis=1).any()) and not bool(held.any(axis=1).all())
+    held = np.any([(np.asarray(d["map"]["points"][k]["present"]) != 0).any(axis=1) for k in WALKING_ABSENT[name]], axis=0)
+    return bool(held.any()) and not bool(held.all())
 
 
 def walking(d):
     """The walking tables the world's map holds, by name, in WALKING's order: only those held (has),
-    since a world's data holds those its walkers read and through_reach only on a map with a
-    teleport. The one door to them outside this module (check-jaxenv refuses a raw read)."""
+    since a world's data holds those its walkers read, and those of WALKING_ABSENT only on a map
+    with the pads they are for. The one door to them outside this module (check-jaxenv refuses a raw read)."""
     return {name: d["map"][name] for name in WALKING if name in d["map"]}
 
 
@@ -265,8 +323,8 @@ SIZE = "size"
 def stacked(ms, most, walks):
     """A set's tables, on the host: each map's by every maker (tables, with the walking tables
     `walks` names), padded with the table's pad to the set's largest and stacked, map first. A table
-    some maps make and others lack is refused, but one of WALKING_ABSENT, which is its pad alone
-    where a map lacks it."""
+    some maps make and others lack is refused, but one of WALKING_ABSENT, or DERIVED from one, which
+    is its pad alone where a map lacks it."""
     made = [tables(m, most, walks) for m in ms]
     out = {}
     for name in MAKERS:
@@ -276,7 +334,7 @@ def stacked(ms, most, walks):
         if name == "points":
             out[name] = _padded_points(held)
             continue
-        if any(h is None for h in held) and name in WALKING_ABSENT:
+        if any(h is None for h in held) and DERIVED.get(name, name) in WALKING_ABSENT:
             some = next(np.asarray(h) for h in held if h is not None)
             held = [np.zeros((0,) * some.ndim, some.dtype) if h is None else h for h in held]
         if any(h is None for h in held):
@@ -406,7 +464,8 @@ def safe_near(w, d, it, ib):
     """The neighbours of walkable block number ib one block nearer walkable block number it by the
     field SafeRoute.next walks by (SafeRoute.nearMask), a bit each (N, E, S, W): the export's sparse
     safe_keys (it * W + ib, ascending; W the map's safe_count) and safe_masks where they hold the
-    pair, nav_near's elsewhere, where the two agree. The keys are searched by halving a static number
+    pair, nav_near's elsewhere, where the two agree: everywhere on a map with no pad, which holds no
+    key (pads). The keys are searched by halving a static number
     of times, the bits of their count, so the program does not depend on the map; a key past every
     pair pads a set's shorter tables without changing an answer. 0 where either is no walkable
     block's number.
@@ -418,6 +477,8 @@ def safe_near(w, d, it, ib):
     under a second (notes/jax-bots.md, *safe_near's search as one loop*). That the written-out chain
     of gathers is what XLA cannot compile there is inferred from the cure, not read in XLA."""
     nav = nav_near(w, d, it, ib)
+    if not pads(d):
+        return nav
     n = _at(w, d, "safe_keys").shape[-1]
     if n == 0:
         return nav
@@ -469,10 +530,26 @@ def seen(w, d, bx, by):
     return flags(w, d, ("view",), bx, by)[0]
 
 
+class Stood(NamedTuple):
+    """The points on a block (point_on), each its row in its kind's list, -1 for none."""
+    bounce: jnp.ndarray
+    teleport: jnp.ndarray
+
+
+def point_on(w, d, bx, by):
+    """The bounce point and the teleport point on block (bx, by), by name (Stood), each its row in its
+    kind's list (points), -1 where the block holds none or lies beyond the map's edge: the one reader
+    of points_by_block's form. The maker took each row from that list, so a row 0 or more is within it."""
+    inside, (code,) = _cells(w, d, ("points_by_block",), bx, by)
+    code = jnp.where(inside, code.astype(I32), 0)
+    return Stood(**{kind: jnp.where(sign * code > 0, sign * code - 1, -1) for kind, sign in FIRED.items()})
+
+
 def points(w, d, kind):
     """A kind's point list as columns (kinds: a shop's of its own count, any other's padded with rows
-    not present); the kind must be among the world's (w.points), which lacks a shop where there is none
-    and a kind the export does not list."""
+    not present). Every kind but a counted one is always there, since an export lists them all: whether
+    a kind is among the world's (w.points) says something of a kind of COUNTED alone, and check_jaxenv
+    refuses the question of another (POINT_LACKED)."""
     return _at(w, d, "points")[kind]
 
 
@@ -504,20 +581,29 @@ def capture_points(w, d, rows):
     capOwner length), each present where it is a capture point, its index the state's k
     (World.stepObjectives walks the spawn list so). Columns present, x, y; none present where the
     map has no spawn point."""
-    if "spawn" not in w.points:
-        return _absent(rows, ("present", "x", "y"))
     spawn = points(w, d, "spawn")
-    n = min(rows, spawn["present"].shape[0])
+    return _first(rows, (spawn["present"] != 0) & (spawn["captureable"] != 0), spawn)
+
+
+def shop_points(w, d, rows):
+    """The map's first `rows` shops, in the map's order, so place k is the game's shop k: columns
+    present, x, y; none present past a map's last, nor where no map of the world has one."""
+    if "shop" not in w.points:
+        return _absent(rows, ("present", "x", "y"))
+    shop = points(w, d, "shop")
+    return _first(rows, shop["present"] != 0, shop)
+
+
+def _first(rows, present, p):
+    """The first `rows` points of a list with their places, padded with rows not present."""
+    n = min(rows, present.shape[0])
     pad = lambda v: jnp.pad(v[:n], (0, rows - n))
-    return {"present": pad((spawn["present"] != 0) & (spawn["captureable"] != 0)).astype(I32),
-            "x": pad(spawn["x"]), "y": pad(spawn["y"])}
+    return {"present": pad(present).astype(I32), "x": pad(p["x"]), "y": pad(p["y"])}
 
 
 def flag_bases(w, d, teams):
     """Each team's flag base, teams 0 to `teams` - 1: the first flag point of the team's in the map's
     order (World.flagBase). Columns present, x, y; none present for a team the map gives no flag."""
-    if "flags" not in w.points:
-        return _absent(teams, ("present", "x", "y"))
     flag = points(w, d, "flags")
     mine = (flag["present"][None, :] != 0) & (flag["team"][None, :] == jnp.arange(teams, dtype=I32)[:, None])
     first = jnp.argmax(mine, axis=1)
@@ -526,9 +612,8 @@ def flag_bases(w, d, teams):
 
 def homes(w, d):
     """The monsters' homes, in the map's order (World.populateNpcs fills the first n): columns present,
-    x, y, leashPx and kind, none present where the map has none (kinds); None only where the export
-    lists no kind of monster homes."""
-    return points(w, d, "monsters") if "monsters" in w.points else None
+    x, y, leashPx and kind, none present where the map has none (kinds)."""
+    return points(w, d, "monsters")
 
 
 def stock(w, d):

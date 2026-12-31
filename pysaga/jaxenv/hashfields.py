@@ -20,7 +20,7 @@ GROUPS = (
         ('character', ('posX', 'posY', 'facing', 'moveDir', 'speed', 'kbDirX', 'kbDirY', 'kbRemaining', 'kbInterval', 'kbSrc',)),
     )),
     ('vitals', (
-        ('character', ('alive', 'health', 'maxHealth', 'resistance', 'lockTicks', 'hitStunGap', 'respawnTicks', 'dmgDealtTotal', 'dmgTakenTotal', 'dmgIn', 'dmgOut', 'lastHitBy',)),
+        ('character', ('alive', 'health', 'maxHealth', 'resistance', 'lockTicks', 'hitStunGap', 'guardTicks', 'respawnTicks', 'dmgDealtTotal', 'dmgTakenTotal', 'dmgIn', 'dmgOut', 'lastHitBy',)),
     )),
     ('stats', (
         ('character', ('strength', 'maxStrength', 'intelligence', 'maxIntelligence', 'level', 'experience', 'nextLevelExp', 'nextLevelExpTotal', 'abilityPoints', 'skillPoints', 'kills', 'score', 'deaths', 'credits',)),
@@ -76,6 +76,7 @@ TYPES = {
     'resistance': 'short',
     'lockTicks': 'short',
     'hitStunGap': 'short',
+    'guardTicks': 'short',
     'respawnTicks': 'short',
     'dmgDealtTotal': 'int',
     'dmgTakenTotal': 'int',

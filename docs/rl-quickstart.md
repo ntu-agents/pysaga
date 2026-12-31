@@ -73,7 +73,7 @@ What it shows:
 - **The default game is a duel** on the map Stoneybridge, a warrior (agent 0) against a
   magician (agent 1). `scripted={1: "melee"}` gives the magician to one of the game's
   own bots, so you control the warrior alone and `n_agents` is 1.
-- **Each decision**, an agent gets an observation of 388 numbers (itself, the other
+- **Each decision**, an agent gets an observation of 484 numbers (itself, the other
   characters, the ground around it) and picks one of 109 actions (move, stop, select an
   ability, use it, learn, buy, use an item). `get_avail_actions` says which are allowed
   now.
@@ -172,6 +172,14 @@ best one. Ours won 164 of the 200 episodes against `kite` (82%), and all 200 aga
 
 The bots are `melee`, `hold` (stands still), `chase`, `flee`, `kite`, `capture`, `defend`
 and `flag`.
+Four stronger ones, one an element, play the full game (`progression=True`): they learn abilities, spend
+their points, heal, and buy and use healing items. They perceive what a human player does,
+the `screen+minimap` view, whatever your agents perceive. The magicians of all four keep their distance and shoot. `full:ice` has a warrior
+that shoots as well, and the warriors of `full:earth` and `full:fire` close in. `full:wind`'s
+warrior pulls enemies to itself and throws them into walls, and its magician follows them with
+ball lightning.
+The same four also exist as `play:earth`, `play:fire` and so on. In domination and capture
+the flag these go for the points and the flags as well, where the `full:` ones only fight.
 A trained policy is a bot too, so `--p2 sample:other.policy` plays two policies against
 each other.
 

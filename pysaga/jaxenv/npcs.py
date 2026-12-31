@@ -77,6 +77,12 @@ def _at(table, t):
     return there & jnp.take_along_axis(table, jnp.clip(t, 0, C - 1)[:, None], axis=1)[:, 0]
 
 
+def _closes_by(w, x, y, tx, ty, move_dir):
+    """The direction a closing monster has to keep: its own, but none for the last steps, in which it
+    squares up to its target (Steering.SQUARESUP)."""
+    return jnp.where(jmath.within(x, y, tx, ty, w("Steering.SQUARESUP")), w("Directions.NONE"), move_dir)
+
+
 def close_and_bite(w, d, st, m, x, y, tx, ty, backed, walked, move_dir):
     """Each monster of rows m closing on its target at (tx, ty) (World.closeAndBite): within its
     swing's box a bite where it may cast, else a stop; within MELEESTEP a step back (backed), else a
@@ -138,7 +144,7 @@ def hunt(w, d, st, actions, m, x, y, deciding, acting, found):
     tx, ty = px[t], py[t]
     move_dir = st["moveDir"][m]
     backed = walk.back_off(w, d, x, y, tx - x, ty - y)
-    walked = walk.walk(w, d, x, y, tx, ty, tick_walk(w, st["speed"][m]))
+    walked = walk.as_monster(w, d, x, y, _closes_by(w, x, y, tx, ty, move_dir), tx, ty, tick_walk(w, st["speed"][m]))
     closing, stop = close_and_bite(w, d, st, m, x, y, tx, ty, backed, walked, move_dir)
     act = jnp.where(target < 0, stop, closing)
     out = dict(st)
@@ -257,7 +263,8 @@ def phase0(w, d, state, actions, sees=None):
     t, s = jnp.clip(target, 0, C - 1), jnp.clip(source, 0, C - 1)
     tx, ty = px[t], py[t]
     backed = walk.back_off(w, d, x, y, jnp.where(runs_on, px[s], tx) - x, jnp.where(runs_on, py[s], ty) - y)
-    walked = walk.walk(w, d, x, y, jnp.where(chasing, tx, hx), jnp.where(chasing, ty, hy), tick_walk(w, st["speed"][m]))
+    going = jnp.where(chasing, _closes_by(w, x, y, tx, ty, move_dir), move_dir)
+    walked = walk.as_monster(w, d, x, y, going, jnp.where(chasing, tx, hx), jnp.where(chasing, ty, hy), tick_walk(w, st["speed"][m]))
     closing, stop = close_and_bite(w, d, st, m, x, y, tx, ty, backed, walked, move_dir)
     act = jnp.where(runs_on, backed, jnp.where(chasing, closing, jnp.where(walks_home, walked, stop)))
     act = jnp.where(strolling, A("NOOP"), jnp.where(sets_off, A("MOVE_FIRST") + heading, act))

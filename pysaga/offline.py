@@ -27,7 +27,7 @@ import pathlib
 import numpy as np
 
 from . import bridge
-from .dataset import write_round, Pseudonyms
+from .dataset import OBSERVABILITY, write_round, Pseudonyms
 from .env import _observability, _reward, _scenario, _shown
 
 MAP = None            # the design test's map: the fixture every client scenario plays
@@ -37,7 +37,7 @@ def _map():
     return MAP or str(pathlib.Path(bridge.fixtures(), "Greenhaven.json"))
 
 
-def _env(opponent, observability="los", reward="ladder", map_name=None, root=None, frame_skip=4):
+def _env(opponent, observability=OBSERVABILITY, reward="ladder", map_name=None, root=None, frame_skip=4):
     """A duel on the basic kit at a decision rate, the learner's slot left to a collector, the other to `opponent`."""
     bridge.start_jvm(root)
     import jpype
@@ -51,7 +51,7 @@ def _env(opponent, observability="los", reward="ladder", map_name=None, root=Non
     return env, obs
 
 
-def native(policy, opponent, episodes, out, seed=1, observability="los", reward="ladder", name="native", frame_skip=4):
+def native(policy, opponent, episodes, out, seed=1, observability=OBSERVABILITY, reward="ladder", name="native", frame_skip=4):
     """The same bot played headlessly in the learner's slot: the native dataset, in the same layout."""
     env, obs = _env(opponent, observability, reward, frame_skip=frame_skip)
     import jpype
@@ -239,7 +239,7 @@ def train_iql(data, steps=20000, hidden=128, lr=3e-4, batch=256, seed=1, gamma=0
     return pi
 
 
-def export(net, path, observability="los", algorithm="bc", root=None, frame_skip=4):
+def export(net, path, observability=OBSERVABILITY, algorithm="bc", root=None, frame_skip=4):
     """A saga-policy file of the network, laid out for the design test's duel on the basic kit, at its data's rate."""
     from .export import write_policy
     env, obs = _env("melee", observability, root=root, frame_skip=frame_skip)
@@ -260,7 +260,7 @@ def export(net, path, observability="los", algorithm="bc", root=None, frame_skip
     return path
 
 
-def evaluate(policy, opponent="melee", episodes=200, seed=1000, observability="los", reward="ladder", frame_skip=None):
+def evaluate(policy, opponent="melee", episodes=200, seed=1000, observability=OBSERVABILITY, reward="ladder", frame_skip=None):
     """A policy (a file, or a bot's name) in the learner's slot: win, loss, draw and timeout shares, mean return.
 
     In an environment of the policy file's own decision rate; a bot's name plays at

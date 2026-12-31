@@ -31,9 +31,12 @@ at `9f67e61`.
 Java is needed once, to write an export. Training in JAX does not use it.
 
 With JAX 0.6.1 or later, JAX's persistent compilation cache keeps a compiled program for the next
-run. Below 0.6.1 the package refuses to run with that cache set, because JAX serves some of its
-programs wrong from it there: turn the cache off, and every run compiles afresh. Mava's environment
-is on JAX 0.5.3.
+run: name a folder in the environment variable `JAX_COMPILATION_CACHE_DIR` before the run starts.
+Let one run at a time write to a folder. JAX writes an entry in place, so a run that reads one
+while another writes it, or finds one whose writer was stopped, compiles that program again. Below
+0.6.1 the package refuses to run with that cache set, because JAX serves some of its programs wrong
+from it there: turn the cache off, and every run compiles afresh. Mava's environment is on JAX
+0.5.3.
 
 ## Write an export
 
@@ -96,7 +99,9 @@ and `infos` says which (`terminated`, `truncated`) and who won. The observation 
 after an episode ended is already the next episode's start, so a learner cannot bootstrap from the
 last state of an episode that was cut off; use Mava's adapter where that matters. The action masks are
 `get_avail_actions`; the critic's view of the whole world is `obs["world_state"]`, one row an
-agent. Each agent gets its own reward: for one reward a team, sum them.
+agent. A learner with no central critic, such as independent PPO, can leave it out with
+`SagaJaxMARL(path, critic=False)`: the observations then hold no `world_state`, nothing else changes,
+and steps are about 2% faster on a GPU. Each agent gets its own reward: for one reward a team, sum them.
 
 ## Mava
 
@@ -194,8 +199,8 @@ The JAX version pays where training stays on the GPU with many worlds at once, a
 Mava's systems keep it. One measurement, on one NVIDIA RTX PRO 6000 (Blackwell) workstation card:
 a learner duelling the built-in attack bot (`attack:0`) with IPPO, on a 20 x 20 generated arena with no shop,
 `pool=16`, a decision every 4 ticks. A learner that has not yet learned scores a return of 10 to
-12 here, and the best is about 18. The figures on this page were measured before the observation
-gained the hotbar's 18 numbers (the observation function's number 3; this version's is 4).
+12 here, and the best is about 18. The figures on this page were measured with the observation
+function's number 3, where a duel's observation has 370 numbers. This version's number is 5, and it has 481.
 
 | | Agent steps a second | Return 13 | Return 16 | Return 17 |
 | --- | --- | --- | --- | --- |

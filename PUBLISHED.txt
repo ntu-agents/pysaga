@@ -1,11 +1,11 @@
 Published from the development repository by ./run-local.sh publish.
 Edit these files there; the next publish rewrites them.
 
-build: 54a005bc-20261227142522
-version: 0.3.2713
-demo state hash: -7711394776775659998
-compatibility: dynamics=9 schema=4 actions=1 macro=1 layout=8edaf1354cb4 observation=4 content=7712db7920dc balance=9cefc23da9b2 bots=2 generator=28 environment=1
-date: 2026-12-27 14:41
+build: b6469a3d-20261231142039
+version: 0.4.3093
+demo state hash: 9206981018683505992
+compatibility: dynamics=12 schema=5 actions=1 macro=1 layout=12077751d7e3 observation=7 content=93d39ce01d5e balance=bab797804f27 bots=6 generator=28 environment=2
+date: 2026-12-31 14:27
 
 published paths:
   .github/workflows/wheel.yml
@@ -53,9 +53,11 @@ published paths:
   pysaga/jaxenv/__init__.py
   pysaga/jaxenv/bots.py
   pysaga/jaxenv/core.py
+  pysaga/jaxenv/digits.py
   pysaga/jaxenv/draws.py
   pysaga/jaxenv/encode.py
   pysaga/jaxenv/env.py
+  pysaga/jaxenv/fullbot.py
   pysaga/jaxenv/gates.py
   pysaga/jaxenv/goals.py
   pysaga/jaxenv/hashfields.py
@@ -77,6 +79,7 @@ published paths:
   pysaga/jaxenv/reader.py
   pysaga/jaxenv/replay.py
   pysaga/jaxenv/reward.py
+  pysaga/jaxenv/screen.py
   pysaga/jaxenv/shop.py
   pysaga/jaxenv/sight.py
   pysaga/jaxenv/statehash.py
@@ -87,6 +90,7 @@ published paths:
   pysaga/macro.py
   pysaga/models.py
   pysaga/normalise.py
+  pysaga/obsnames.py
   pysaga/offline.py
   pysaga/render_status.py
   pysaga/replay.py

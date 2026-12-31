@@ -88,6 +88,7 @@ happens.
 | tick (one step of the simulation) | 50 ms |
 | decision (one call to `step()`) | `frame_skip` ticks, 4 by default = 200 ms |
 | episode | 300 s of game time by default (`time_limit`) = 6000 ticks (1500 decisions at 4 ticks, 3000 at 2) |
+| protection after a return | 3 s for a player character, or until its first attack ([section 1](#protection-after-a-return)) |
 | respawn after a death | 6 s for a player character; for monsters it depends on the kind ([section 6](#monsters)) |
 
 An agent's action is applied on the first tick of the decision. Movement is "latched". A
@@ -194,6 +195,17 @@ nobody scored.
 - **A death does not end the episode.** The character comes back 6 seconds later at its
   spawn point with full health. It keeps its learned abilities and its points.
 
+### Protection after a return
+
+A player character that comes back to life is protected for 3 seconds. Nothing an enemy or a
+monster does reaches it in that time: no damage, stun, throw, pull or drain, and no ability of an
+enemy can be aimed at it (the mask says so). A shot or an area already under way passes it by.
+The protection ends at once when the character uses an ability that is aimed at enemies, its
+weapon's strike among them, whether or not it hits anybody, and when it takes a flag. Walking,
+healing, a shield, buying and standing on a capture point do not end it. A character has no
+protection at the start of an episode, and a monster never has any. An agent observes who is
+protected (`guarded`), and not for how much longer.
+
 ### What EPyMARL sees
 
 `SagaEnv` implements EPyMARL's `MultiAgentEnv` interface:
@@ -238,7 +250,7 @@ In the table, *t* = C - 1 is the number of possible targets:
 | 9 | **stop** walking | alive, and neither stunned nor thrown |
 | 10-18 | **select** hotbar slot 0-8 as the ability to use | the slot holds an ability |
 | 19 | **use** the selected ability without a target (the basic strike, an area attack or a buff) | the ability needs no target, the cooldown is over, and its other conditions are met (alive, neither stunned nor thrown) |
-| 20 to 19 + *t* | **use** the selected ability **on target** *k* | the ability needs a target, and target *k* is alive, an enemy (or an ally, for an ability aimed at allies), within range and line of sight, and **perceived** by this learner |
+| 20 to 19 + *t* | **use** the selected ability **on target** *k* | the ability needs a target, and target *k* is alive, an enemy that is not protected (or an ally, for an ability aimed at allies), within range and line of sight, and **perceived** by this learner |
 | 20 + *t* to 39 + *t* | **learn** the next ability of row *r* (0-19), which also puts it in the first free hotbar slot | `progression` is on, and the character can learn the row's next ability ([Progression](#progression)) |
 | 40 + *t* to 59 + *t* | **place** the most advanced ability learned in row *r* into the first free hotbar slot | `progression` is on, and the character has learned at least one ability of the row |
 | 60 + *t* to 68 + *t* | **clear** hotbar slot 0-8 | `progression` is on, and the slot holds an ability |
@@ -362,8 +374,7 @@ With `progression=True`, an agent builds its own character during the episode:
 - **Cost.** Every ability costs 1 ability point. Every ability after the first in a row
   also requires minimums of strength and intelligence. An ability of the character's own
   type asks its type's stat (strength for a warrior, intelligence for a magician): 14 for
-  the second ability of a row, 16 for the third and 18 for the fourth; from the third on it
-  also asks the other stat, 12 and then 14. An ability both types share (the Strikes, the
+  the second ability of a row and 16 for the third, which also asks 12 of the other stat. An ability both types share (the Strikes, the
   Surges and the element auras) asks both stats alike, 12 and then 14. What a buff, a
   channel or a potion lends does not count toward a requirement; skill points and the
   weapon in hand do. The requirement only applies when learning, so an ability already
@@ -383,9 +394,9 @@ weapon's are in the [abilities and weapons reference](abilities.md).
 | row | element | warrior | magician |
 | --- | --- | --- | --- |
 | 0 | neutral | Strike 1-3 | Strike 1-3 |
-| 1 | neutral | Life Surge 1-2, Life Spring 1-2 | Life Surge 1-2, Life Drain 1-2 |
-| 2 | neutral | Power Surge 1-2, Power Spring 1-2 | Power Surge 1-2, Power Drain 1-2 |
-| 3 | neutral | Focus Surge 1-2, Focus Spring 1-2 | Focus Surge 1-2, Focus Drain 1-2 |
+| 1 | neutral | Life Surge 1-2, Life Spring | Life Surge 1-2, Life Drain |
+| 2 | neutral | Power Surge 1-2, Power Spring | Power Surge 1-2, Power Drain |
+| 3 | neutral | Focus Surge 1-2, Focus Spring | Focus Surge 1-2, Focus Drain |
 | 4 | earth | Earth Aura 1-3 | Earth Aura 1-3 |
 | 5 | earth | Earthquake 1-3 | Earth Thrust 1-3 |
 | 6 | earth | Healing Spring 1-3 | Boulder 1-3 |
@@ -466,10 +477,12 @@ that steps the environment as usual meets a single legal action between its real
 An agent decides again when its macro ends, when one of its `macro_interrupts` fires, or
 every `macro_check` decisions (0, the default: never). A learning, buying or spending
 action takes effect at once and leaves the agent at a decision point. The interrupts are
-`"damaged"` (its health fell), `"enemy_seen"` (a character not known to be an ally came
-into view), `"ally_down"` (an ally whose health it sees died) and `"low_health(f)"` (its
+`"damaged"` (its health fell), `"enemy_seen"` (the place of a character not known to be an ally became
+known), `"ally_down"` (an ally whose health it sees died) and `"low_health(f)"` (its
 health fell below the share *f*, written to two places at most, as 0.3 or 0.25; a finer
-share is refused). Each reads only the agent's own last two observations.
+share is refused). Each reads only the agent's own last two observations. With `"+minimap"` the place of
+every enemy on the map is known, so `"enemy_seen"` then fires when one comes back to the map, after its death or from
+being invisible, and not when it enters the picture.
 The observation gains a block at its end: whether a macro runs, its kind, its point (for
 a walk), its slot and its target. A macro's last action is a stop. The block still shows
 the macro after the tick of that stop, and it is gone after the next tick. So where a macro
@@ -480,7 +493,7 @@ was. A recorded round's macro dataset reads the same rule.
 **Masks.** At a decision point the mask offers what can be tried, with no route worked out:
 every step, the regions on the map, the landmarks the map and the mode have (a flag only
 where the agent sees it), casts whose ability can hurt the enemy or help the ally on
-characters the agent perceives, and uses the game would allow now. Whether a walk reaches
+characters the agent has in view (never on one it knows from the mini map alone), and uses the game would allow now. Whether a walk reaches
 its point, or a walk reaches the character, is decided when the macro begins, on the game as
 it stands at the decision, which is what the macro reads as it starts; the mask offers a walk
 by what the step the action lands on allows, and a cast or a use by the game as it stands. So
@@ -550,10 +563,10 @@ does not perceive is set to zero and flagged as unknown, never removed. So the n
 input size does not depend on the mode, and a policy cannot tell which mode it is in from
 the length of its input. With *C* characters and a terrain radius *r*, the length is
 
-> **215 + 74 x (C - 1) + 2 x (2r + 1)<sup>2</sup> + 1**
+> **309 + 76 x (C - 1) + 2 x (2r + 1)<sup>2</sup> + 1**
 
-where the last number is the clock. That is 388 in a duel (with the default radius 3), 536 in
-a 2v2 and 832 in a 4v4.
+where the last number is the clock. That is 484 in a duel (with the default radius 3), 636 in
+a 2v2 and 940 in a 4v4.
 
 `env.describe_obs(i)` returns learner *i*'s observation as a dictionary
 `{field name: value}`, which is handy for checking what each number means. Its values are raw,
@@ -564,7 +577,7 @@ also where `normalise` is given.
 The observation is the learner's own block, then one block for each other character in
 slot order (bots and monsters included), then the terrain patch.
 
-**The learner's own block** has 215 numbers and is always filled in:
+**The learner's own block** has 309 numbers and is always filled in:
 
 | fields | meaning and scale |
 | --- | --- |
@@ -575,6 +588,7 @@ slot order (bots and monsters included), then the terrain patch.
 | `moving` | 1 while the character is walking |
 | `cooldown` | milliseconds of cooldown left, divided by 5000, at most 1 |
 | `locked` | 1 while the character is stunned or held in place |
+| `guarded` | 1 while the character is protected after coming back to life ([Protection after a return](#protection-after-a-return)) |
 | `level` | the level divided by 20, at most 1 |
 | `kills`, `npc-kills` | players killed divided by 5, and monsters killed divided by 5, each at most 1 |
 | `deaths` | the character's deaths divided by 5, at most 1 |
@@ -591,6 +605,13 @@ slot order (bots and monsters included), then the terrain patch.
 | `retal:dmg`, `retal:lock` | 1 while a shield hits back at attackers, with damage or with a freeze respectively |
 | `sel:0` ... `sel:8` | the selected hotbar slot, one-hot |
 | `slot:0:row`, `slot:0:tier` ... `slot:8:row`, `slot:8:tier` (18 numbers) | what each hotbar slot holds: its ability's place in the character's ability tree, named as a cast's is ([Casts](#casts)), `row` ((row + 1) / 8) and `tier` ((tier + 1) / 4); 0 and 0 for an empty slot. Only the learner's own hotbar is observed |
+| `max-health`, `max-strength`, `max-intelligence` | the maximum itself, health divided by 800 and the other two by 80, each at most 1 |
+| `exp-needed` | the share of the current level's experience still to earn, 1 at the start of a level |
+| `ability-points`, `skill-points` | the points left to spend, divided by 25 and by 50, each at most 1 |
+| `coins` | the character's coins divided by 200, at most 1 |
+| `weapon:high`, `weapon:low` | the weapon in hand ([Items and weapons](#items-and-weapons-in-an-observation)) |
+| `learned:0` ... `learned:19` | how many abilities of each row the character has learned, divided by 4; the rows are the **learn** actions' ([Progression](#progression)) |
+| `bag:0:item-high`, `bag:0:item-low` ... `bag:19:item-high`, `bag:19:item-low` (40 numbers) | what each bag slot holds, in the order of the **use item** actions ([Items and weapons](#items-and-weapons-in-an-observation)) |
 | `spell:*` (32 numbers) | which of the character's abilities are active ([Casts](#casts)) |
 | `cast0:*`, `cast1:*` (8 numbers each) | the character's moving casts ([Casts](#casts)) |
 | `carrying` | capture the flag: 1 while the learner carries a flag |
@@ -598,19 +619,21 @@ slot order (bots and monsters included), then the terrain patch.
 | `capture0:*` ... `capture7:*` (8 numbers each) | domination: each capture point of the map, in the map's order (the same as the **go to landmark** actions') -- `known` (1 where the map has the point), `dx`, `dy` (where it is, from the learner, in pixels divided by 2048), `held-own`, `held-other` (1 while the learner's team or another holds it), `counting-own`, `counting-other` (1 while the learner's team or another is capturing it) and `count` (the capture's count in milliseconds, divided by 5000). Always filled in. All zeros in other modes and for a place the map has no point for |
 | `score1:*` ... `score4:*` (2 numbers each), `score-limit` | every mode with teams: each team's score as the mode counts it (`points`, divided by 100) and `mine` (1 for the learner's own team), then the score limit divided by 100 (0 for none). All zeros in a duel |
 | `ma:deaths`, `ma:lives`, `ma:players` | Monster Attack: the players' deaths so far, the lives each player present adds to the team's budget, and the players present, each divided by 5. All zeros in other modes |
+| `shop0:*` ... `shop7:*` (3 numbers each) | each shop of the map, in the map's order -- `known` (1 where the map has the shop) and `dx`, `dy` (where it is, from the learner, in pixels divided by 2048). Always filled in, in every mode, as the minimap marks every shop. A map with more than eight shops is refused |
 
-**Each other character's block** has 74 numbers. They are grouped by **reveal group**.
+**Each other character's block** has 76 numbers. They are grouped by **reveal group**.
 A group's numbers are filled in only if the learner currently perceives that group of
 facts about the character ([Choosing what agents perceive](#choosing-what-agents-perceive));
 otherwise they are zeros.
 
 | reveal group | fields | meaning |
 | --- | --- | --- |
-| (always present) | `known:existence`, `known:position`, `known:health`, `known:identity`, `known:status` | 1 for each group the learner perceives, 0 for each it does not |
+| (always present) | `known:existence`, `known:position`, `known:health`, `known:side`, `known:figure`, `known:status` | 1 for each group the learner perceives, 0 for each it does not |
 | position | `dx`, `dy`, `line-of-sight` | the other character's position minus the learner's, in pixels divided by 2048; and 1 if no wall stands between them |
 | health | `health`, `alive` | as in the own block |
-| identity | `same-team`, `type:*` (2), `cat:*` (5), `npc`, `mega` | 1 if it is on the learner's team; its type and element; 1 if it is a monster; 1 if it is a Mega Monster (Monster Attack) |
-| status | `reflect`, `retal:dmg`, `retal:lock`, `locked`, `facing`, `carrying`, `spell:*` (32) | as in the own block; `carrying` 1 while it carries a flag |
+| side | `same-team`, `npc` | 1 if it is on the learner's team; 1 if it is a monster |
+| figure | `type:*` (2), `cat:*` (5), `mega` | its type and element; 1 if it is a Mega Monster (Monster Attack) |
+| status | `reflect`, `retal:dmg`, `retal:lock`, `locked`, `guarded`, `facing`, `carrying`, `spell:*` (32) | as in the own block; `carrying` 1 while it carries a flag |
 | decided at the cast's own position | `cast0:*`, `cast1:*` (8 each) | the character's moving casts ([Casts](#casts)) |
 
 A block for an empty slot is all zeros.
@@ -628,12 +651,29 @@ observability mode.
 off the game information window. `"+noclock"` after a mode leaves it out
 (`"los+noclock"`, `"los+terrain:2+noclock"`), and `"clock": False` in a dictionary.
 
+### Items and weapons in an observation
+
+An item or a weapon is written as two numbers. Take its index *k*, and the first number is
+(floor(*k* / 8) + 1) / 8 and the second is (*k* mod 8 + 1) / 8. An item's index is the number its
+**buy** action has ([Items](#items)), so a Large Power Potion (3) is 0.125 and 0.5. A weapon's index is
+its place among the weapon numbers of the [abilities and weapons reference](abilities.md), which are
+75 to 82 (indices 0 to 7) and 100 to 107 (indices 8 to 15). So the first number is 0.125 for a
+warrior's weapon and 0.25 for a magician's.
+
+An empty bag slot is 0 and 0. The bag also holds the character's weapon, and a slot with a weapon is 0 and
+0.125, which no item has. `weapon:high` and `weapon:low` say which weapon is in hand.
+
+Only the learner's own economy is observed. Another character's maxima, points, coins, learned abilities, weapon
+and bag are in no observation. The numbers are the state's in every scenario, so they are
+filled in without progression too.
+
 ### Casts
 
 - **Spell flags.** For each character, 32 flags say which of its abilities are active at
   this moment. They follow the layout of its ability tree, with the four neutral rows
   (`spell:n<row>.<tier>`) and the four rows of the character's own element
-  (`spell:e<row>.<tier>`), four tiers each. A flag is 1 while the ability in that place,
+  (`spell:e<row>.<tier>`), four tiers each. A row holds at most three
+  abilities, so the fourth tier's flag stays 0. A flag is 1 while the ability in that place,
   cast by that character, is running.
 - **Moving casts.** Two places per character describe casts that move through the world,
   which are a projectile, a falling boulder (shown where it will land) or a sweep (shown where its
@@ -654,7 +694,8 @@ dictionary ([Writing a mode out](#writing-a-mode-out)).
 | mode | what a learner perceives about another character |
 | --- | --- |
 | `"full"` (or `"fo"`) | everything, wherever it is, even when it is invisible |
-| `"los"` | everything, if no wall blocks the line between them, at any distance. An invisible character is not seen. This is the rule a human player plays by |
+| `"screen"` | everything, if it stands in the picture a player's screen shows round the learner: 900 x 600 px, centred on the learner and kept inside the map. Walls do not hide it. An invisible character is not seen |
+| `"los"` | everything, if no wall blocks the line between them, at any distance. An invisible character is not seen. This is what a cast aimed at a character asks. It is not what a player sees, for whom walls hide nobody (`"screen"`) |
 | `"sight:<px>"` | as `"los"`, but only within *px* pixels |
 | `"cone:<px>:<degrees>"` | as `"sight"`, but only within a forward cone that many degrees wide. Facing then matters for seeing as well as for hitting |
 | `"squad:<px>"` | as `"sight:<px>"`, plus team mates always, wherever they are |
@@ -662,6 +703,17 @@ dictionary ([Writing a mode out](#writing-a-mode-out)).
 | `"radar:<px>"` | as `"sight:<px>"`; beyond that, only that the character exists, but not where. Such a character cannot be targeted |
 
 `pysaga.observability_modes()` returns this list.
+
+**The mini map** is added by `"+minimap"` after a mode, or `"minimap": True` in a dictionary. It tells what the
+mini map of a player's screen does: the place and the side of every other character on the map that is alive and
+not invisible, and the place of every flag. Such a character's `known:existence`, `known:position` and `known:side`
+are 1, and its health, figure and status stay unknown unless the mode itself shows them. A cast is not on the mini map.
+**`"screen+minimap"` is what a human player perceives.** `"full"` refuses the switch, since it tells all of this already.
+
+Two rules follow from the place being known. A learner may use an ability on a character beyond the picture, if the
+ability's range and the line of sight allow it, as a player's automatic aim does. A macro action on a character begins
+only on one the mode itself places, never on a mark of the mini map, since a player clicks on the character in the
+picture. Once begun it goes on for as long as the place is known.
 
 **The terrain patch** is included in every mode with radius 3, unless you change it.
 `"los+terrain:5"` uses radius 5, and `"los+terrain:0"` leaves the patch out. The radius
@@ -678,14 +730,19 @@ character if any one of the mode's channels grants it. The reveal groups are:
 | `existence` | that the character is in the world (always granted along with any other group) |
 | `position` | where it is, and whether a wall stands between it and the learner |
 | `health` | its health, and whether it is alive |
-| `identity` | its team, its type, its element, and whether it is a monster |
+| `side` | its team, and whether it is a monster |
+| `figure` | its type and element, and whether it is a Mega Monster |
+| `identity` | `side` and `figure` together |
 | `status` | its facing, its active effects, and what it is casting |
 | `all`, `none` | every group, or no group |
 
 To name several groups, join them with `|`, as in `"existence|position"`.
 
 The action mask uses the same rule, so a learner can only target a character whose position
-it perceives.
+it perceives. The mask offers an attack on an enemy that is alive and on nobody else, so it tells
+these two facts of every character whose place is known, even where `health` or `side` is not
+granted. Under `"hearing"`, for example, a character that is heard and not seen has
+`known:side` 0, and the mask still tells whether it is an enemy.
 
 #### Writing a mode out
 
@@ -698,6 +755,7 @@ with its arguments, a single channel, or a list of channels).
 {"mode": "hearing", "range": 300, "hearing_range": 600}
 
 {"range": 300, "line_of_sight": True}              # a single channel
+{"mode": "screen", "minimap": True}                # what a player's screen shows
 
 {"channels": [                                     # several channels
     {"range": 300, "line_of_sight": True, "reveals": "all"},
@@ -710,6 +768,7 @@ The keys of a channel:
 | key | default | meaning |
 | --- | --- | --- |
 | `range` | 0, meaning unlimited | the maximum distance in pixels |
+| `screen` | False | if True, the character must stand in the picture a player's screen shows round the learner |
 | `line_of_sight` | False | if True, no wall may block the line between the two characters |
 | `fov_degrees` | 360 | the width of a forward cone, in degrees |
 | `allies_only` | False | if True, the channel only applies to team mates, like a squad radio |
@@ -728,22 +787,24 @@ name, or a name already used by a different mode, is an error.
 
 `get_state()` returns the privileged state for a centralised critic. It holds everything
 about every character, whatever the observability mode, with absolute positions. Its
-length is **97 x C + 82**, which is 276 in a duel and 470 in a 2v2. For each character it holds `x`,
+length is **175 x C + 106**, which is 456 in a duel and 806 in a 2v2. For each character it holds `x`,
 `y`, `health`, `strength`, `intelligence`, its team number, its type (2 numbers),
-`alive`, `cooldown`, its element (5), `npc`, `mega`, `reflect`, `retal` (2), `visible`, `locked`,
-`knockback`, `facing`, the selected slot (9), each hotbar slot's row and tier (18), the 32 spell flags, and two moving casts of
+`alive`, `cooldown`, its element (5), `npc`, `mega`, `reflect`, `retal` (2), `visible`, `locked`, `guarded`,
+`knockback`, `facing`, the selected slot (9), each hotbar slot's row and tier (18), `moving`, `speed`, `resistance`, `level`,
+`kills`, `deaths`, `score`, `npc-kills`, the economy as in the own block (from `max-health` to the bag, 69 numbers), the 32 spell flags, and two moving casts of
 seven numbers each (in use, x, y, vx, vy, row, tier). Then come the four flags of capture the flag, with six numbers each. They
 hold the flag's state (home, carried, dropped, away, one-hot) and where it is (x, y, in pixels
 divided by 2048), and are all zeros in other modes and for a team the map gives no flag. Then come
 the 8 capture points of domination, with six numbers each: 1 where the map has the point, its x and
 y, the number of the team that holds it and of the team counting on it (0 for none), and the count
 divided by 5000. Then each of the four teams' scores and the score limit, divided by 100 (zeros in a
-duel), and Monster Attack's deaths, lives and players, divided by 5 (zeros in other modes). The last two numbers are the share of
+duel), and Monster Attack's deaths, lives and players, divided by 5 (zeros in other modes). Then come the 8
+shops, with three numbers each: 1 where the map has the shop, and its x and y. The last two numbers are the share of
 the episode's game time that has passed and the simulation's tick divided by 100,000.
 
 It is not the complete simulation state. It leaves out the random number stream on
 purpose, because a critic that could read it would learn to predict the random draws instead of
-learning the game. It also leaves out each character's bag, learned abilities (but for what its hotbar holds) and level.
+learning the game. Everything a learner's own block holds about its character is in the state.
 
 ## 4. Rewards
 
@@ -868,7 +929,7 @@ per step. Use a name or a dictionary of weights there; those run in Java at no c
 
 | `map_name` | the map |
 | --- | --- |
-| `"Stoneybridge"` (default), `"Greyhold"`, `"Frostmere"`, `"Northgate"`, `"Hearthcross"`, `"Longreach"`, `"Mazeholt"`, `"Kingshill"`, `"Riftholm"`, `"Tristwater"`, `"Lastlight"`, `"Cinderhold"`, `"Glimmerdeep"`, `"Stilthaven"`, `"Highcrest"`, `"Marketgate"`, `"Menhirmoor"`, `"Threefold"` or `"Green"` | a map that comes with the game |
+| `"Stoneybridge"` (default), `"Greyhold"`, `"Frostmere"`, `"Northgate"`, `"Hearthcross"`, `"Longreach"`, `"Mazeholt"`, `"Kingshill"`, `"Riftholm"`, `"Tristwater"`, `"Lastlight"`, `"Cinderhold"`, `"Glimmerdeep"`, `"Stilthaven"`, `"Highcrest"`, `"Marketgate"`, `"Menhirmoor"`, `"Threefold"`, `"Ashring"`, `"Glassmere"`, `"Longspan"`, `"Quartermoot"`, `"Deepgate"`, `"Millrace"` or `"Green"` | a map that comes with the game |
 | a path such as `"/path/to/map.json"` | a map file in the saga-map format ([docs/maps/saga-map.md](maps/saga-map.md)) |
 | `"gen:<template>[:<key>=<value>...][@<seed>]"` | a map made by the generator, for example `"gen:forest:trees=120@7"`. Without `@<seed>`, the seed is 1 |
 
@@ -894,6 +955,12 @@ The maps that come with the game:
 | Marketgate | 71 x 51 | a walled town | each team holds a walled gatehouse at one end of an avenue; houses and walls block sight, so fights turn round corners; three captures on the middle line |
 | Menhirmoor | 71 x 51 | a moor of standing stones | stones, boulders and dry-stone walls block walking and sight; three captures on the middle line; a teleport stone in each sheepfold leads to its far end |
 | Threefold | 87 x 63 | three lanes | bases in opposite corners, joined by three lanes through dense forest; three captures, at the bends of the side lanes and on the summit in the middle |
+| Ashring | 71 x 45 | a ring round a lava crater | a ring road round a crater of lava that blocks walking and not sight, so the fight splits into a northern and a southern front; four captures, at the north and the south of the ring and on a rock balcony over the crater on each side, climbed by a ladder |
+| Glassmere | 71 x 51 | a frozen lake in winter woods | a lake of ice between two camps, open from shore to shore: straight over the ice in full view, or round it by a wooded trail to the north or the south, each past a cottage; three captures, in the middle of the ice and in the two cottages' yards |
+| Longspan | 111 x 41 | one causeway over a lake | a single lane with no way round it; four gates across each half to fall back to; a town on the water on both sides, its quays and grass isles reached by footbridges and holding the shops and eight monster homes; three captures in a row along the causeway |
+| Quartermoot | 81 x 61 | four quarters of four elements | quarters of earth, fire, ice and wind meet at a paved square; they look different and play exactly alike, with a camp in each corner; five captures, one in each quarter and one on the square; for 2 to 4 teams |
+| Deepgate | 71 x 61 | a village and the mine under it | two floors joined only by three stairs, each a pair of teleports: the road through the village is the long, open way between the camps, the mine the short, dark one; four captures, on the village square and three in the mine |
+| Millrace | 75 x 55 | a river town with a one-way ring | a paved lane round a mill pond, where bounce stones in narrow gates throw a runner clockwise, and a street outside it that leads both ways; three captures, on the island in the pond and at the north and the south of the lane |
 | Green | 61 x 51 | plain grass | two spawn points and nothing else, for tests |
 
 A cell is 16 x 16 px, and every map but Green has shops. If you ask for more monsters than the map
@@ -1007,11 +1074,14 @@ alongside fixed team mates. The learners are the characters in the remaining slo
 | `defend` | stands on the map's first capture point, and attacks only enemies that come within 70 px of it |
 | `guard:<slot>` | stays near the character in *slot*, walking round bounce and teleport tiles, and fights enemies that come within 80 px of that character. While that character is dead, it guards that character's spawn point |
 | `flag` | capture the flag: carries a flag home when it has one, returns its own team's dropped flag, else goes for the nearest flag it can take |
+| `full:<element>` | `earth`, `fire`, `ice` or `wind`. Plays the full game (`progression=True`): learns abilities, spends its points, heals, and buys and uses healing items. It goes to the nearest enemy, and back to its own spawn point when it knows of none |
+| `play:<element>` | the same, and goes for the points in domination and for the flags in capture the flag |
 | `neural:<file>` | a trained policy exported by `pysaga.export`, always taking its best action |
 | `sample:<file>` | the same policy, drawing its action at random from its action probabilities, as during training. Use this to reproduce the win rates of a training log |
 
-The game's own bots (all but the last two) read the world directly, so the
-`observability` option does not limit them. A trained policy perceives the world through
+The `observability` option does not limit the game's own bots (all but the last two). The
+`full:` and `play:` bots always perceive what `"screen+minimap"` tells, and the others read the
+world directly. A trained policy perceives the world through
 the environment's observability mode, exactly like a learner. A policy file can only be
 used in an environment with the same observation layout it was trained on (the same
 number of characters and the same terrain radius); otherwise loading it fails with an

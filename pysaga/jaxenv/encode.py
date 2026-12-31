@@ -4,11 +4,14 @@ and the one division that makes them the floats a learner reads.
 An observation is the agent's own block, then one block for each of the first characters - 1 other
 characters present (described: the scenario's characters, monsters included), in slot order, then the terrain round it and the share of the round left.
 What an agent perceives of another is decided by the observability's channels, and nothing else:
-each channel is a condition (a range, a clear line, a cone, allies only, invisibility respected)
-and the reveal groups it grants, and an agent knows a group where any channel grants it. A named
-mode is its channels; no mode has code of its own. A moving cast is perceived where the cast is.
+each channel is a condition (a range, a clear line, a cone, a player's screen, the mini map's
+marks, allies only, invisibility respected) and the reveal groups it grants, and an agent knows a
+group where any channel grants it. A named mode is its channels; no mode has code of its own. A
+moving cast is perceived where the cast is. The full bots are told by a mode of their own, the
+export's (bot_sight), through the same reveal: a mode to perceive by is a Sight.
 
-Every function here computes every observer at once.
+What is made for an observer is made for all of them at once: `who`, a static tuple of slots, says whose
+rows, in its order (everyone: every agent's). It has no default, so a caller says who reads.
 """
 from typing import NamedTuple
 
@@ -16,14 +19,10 @@ import jax.numpy as jnp
 import numpy as np
 from jax import lax
 
-from . import core, gates, jmath, maps, objectives, obsfields, pairs, places, pool, shop, sight, step
+from . import core, gates, jmath, maps, objectives, obsfields, pairs, places, pool, screen, shop, sight, step, view
 from .core import Refused, Static
 
 I32 = jnp.int32
-
-#: The reveal groups an other's block begins with a known flag for, in order.
-KNOWN = ("EXISTENCE", "POSITION", "HEALTH", "IDENTITY", "STATUS")
-
 
 
 def unported(scenario, ported=None):
@@ -54,41 +53,64 @@ def at_seed(o, od, seed_low, seed_high):
     return dict(od, world=maps.at_seed(o.world, od["world"], seed_low, seed_high))
 
 
+def _channels(mode):
+    """An observation mode's channels, (static, data), as the export writes them: each one's code
+    (allies only, invisibility respected, a clear line, the screen, the mini map, a cone's edge
+    count and whether it is wide) and its range, its reveals and its cone's edges [count, 4]."""
+    channels, data = [], []
+    for c in mode["channels"]:
+        edges = np.asarray(c.get("fovEdges") or [], np.int32).reshape(-1, 4)
+        channels.append({"alliesOnly": bool(c["alliesOnly"]), "respectInvisibility": bool(c["respectInvisibility"]),
+                         "requireLineOfSight": bool(c["requireLineOfSight"]), "screen": bool(c["screen"]),
+                         "minimap": bool(c["minimap"]), "edges": int(edges.shape[0]), "wide": bool(c["fovWide"])})
+        data.append({"range": jnp.int32(c["sightRangePx"]), "reveals": jnp.int32(c["reveals"]),
+                     "edges": jnp.asarray(edges)})
+    return channels, tuple(data)
+
+
+def _marches(mode):
+    """Whether a mode perceives a thing at a place by a clear line to it: only where a channel asks for one."""
+    return not mode["full"] and any(c["requireLineOfSight"] for c in mode["channels"])
+
+
 def split(export, ported=None):
     """The observation's (static, data), each holding the world's (core.Export.split) as world.
 
-    static: full, the terrain's radius, the clock, each channel's code (allies only, invisibility
-    respected, a clear line, a cone's edge count and whether it is wide), the layout's sizes,
-    whether a cast is perceived by a clear line. data: each channel's range and reveals and its
-    cone's edges [count, 4]; the round's and the episode's ticks are the world's scenario data,
+    static: full, the terrain's radius, the clock, each channel's code (_channels), the layout's
+    sizes, whether a cast is perceived by a clear line. data: each channel's range, reveals and
+    cone; the round's and the episode's ticks are the world's scenario data,
     and the terrain the world's map (maps.py). A range of 0 is none, a round of no length shows a full clock: values,
     so that observabilities of one structure share a program.
+    bots, static and data: the sight the full bots are told by, where a slot of the scenario holds
+    one, else None: what is told of them is made by it, and by nothing where nobody asks. learners_as_bots
+    says that the learners' channels are the same, so that one reveal answers both.
     """
     sc = export.scenario
-    why = unported(sc, ported)
+    why = unported(sc, ported) or view.faults(export.meta["view"])
     if why is not None:
         raise Refused("%s: %s" % (export.path, why))
     w, wd = export.split()
     o = sc["observability"]
-    channels, channel_data = [], []
-    for c in o["channels"]:
-        edges = np.asarray(c.get("fovEdges") or [], np.int32).reshape(-1, 4)
-        channels.append({"alliesOnly": bool(c["alliesOnly"]), "respectInvisibility": bool(c["respectInvisibility"]),
-                         "requireLineOfSight": bool(c["requireLineOfSight"]), "edges": int(edges.shape[0]),
-                         "wide": bool(c["fovWide"])})
-        channel_data.append({"range": jnp.int32(c["sightRangePx"]), "reveals": jnp.int32(c["reveals"]),
-                             "edges": jnp.asarray(edges)})
+    channels, channel_data = _channels(o)
     layout = export.meta["layout"]
     full = bool(o["full"])
+    theirs, bots, bot_data = export.meta["bot_sight"], None, None
+    if any(core.is_full_bot(f) for r in sc["roles"] if isinstance(r, dict) and "policy" in r and "sha256" not in r
+           for f in core.bot_forms(str(r["policy"]))):
+        seen, bot_data = _channels(theirs)
+        bots = {"full": bool(theirs["full"]), "channels": seen, "cast_sight": _marches(theirs)}
     static = Static(
         world=w, full=full, terrain=int(o["terrain"]), clock=bool(o["clock"]), channels=channels,
         flag_fields=len(layout["obsLayout"]["FLAG_FIELDS"]), capture_fields=len(layout["obsLayout"]["CAPTURE_FIELDS"]),
         score_fields=len(layout["obsLayout"]["SCORE_FIELDS"]), ma_fields=len(layout["obsLayout"]["MA_FIELDS"]),
+        shop_fields=len(layout["obsLayout"]["SHOP_FIELDS"]),
         obs_pairs=int(layout["obsPairs"]),
         critic_pairs=int(layout["criticPairs"]),
-        # A cast is perceived by a clear line only where a channel asks for one
-        cast_sight=not full and any(c["requireLineOfSight"] for c in channels))
-    data = {"world": wd, "channels": tuple(channel_data)}
+        cast_sight=_marches(o), bots=bots,
+        learners_as_bots=bots is not None and (o["full"], o["channels"]) == (theirs["full"], theirs["channels"]))
+    data = {"world": wd, "channels": channel_data}
+    if bots is not None:
+        data["bots"] = bot_data
     return static, data
 
 
@@ -139,10 +161,10 @@ def casts(o, od, st):
     parts = jnp.maximum(1, d["invPartition"])
     reach = jnp.maximum(1, jmath.div(d["invHeight"], parts))
     done = parts - st["abStacks"]
-    px, py = pairs.pixel(k, st["posX"])[i], pairs.pixel(k, st["posY"])[i]
+    from_x, from_y = pool.sweep_from(k, st, d, pairs.pixel(k, st["posX"])[i], pairs.pixel(k, st["posY"])[i])
     step = jmath.mul(ux, reach), jmath.mul(uy, reach)
-    x = jnp.where(universal, jmath.sra(st["abPosX"], fp), jnp.where(point, st["abTargetX"], px + jmath.mul(step[0], done)))
-    y = jnp.where(universal, jmath.sra(st["abPosY"], fp), jnp.where(point, st["abTargetY"], py + jmath.mul(step[1], done)))
+    x = jnp.where(universal, jmath.sra(st["abPosX"], fp), jnp.where(point, st["abTargetX"], from_x + jmath.mul(step[0], done)))
+    y = jnp.where(universal, jmath.sra(st["abPosY"], fp), jnp.where(point, st["abTargetY"], from_y + jmath.mul(step[1], done)))
     speed = d["speedPxPerSec100"]
     vx = jnp.where(universal, jmath.mul(st["abDirX"], speed), jnp.where(point, 0, jmath.mul(step[0], 1000)))
     vy = jnp.where(universal, jmath.mul(st["abDirY"], speed), jnp.where(point, 0, jmath.mul(step[1], 1000)))
@@ -169,12 +191,32 @@ def described(w):
     return w.characters - 1
 
 
-def others(o, st):
+def everyone(w):
+    """Every agent's slot in order, as observers."""
+    return tuple(range(w.agents))
+
+
+def index(who):
+    """The observers as an array of slots, beside another index."""
+    return jnp.arange(len(who)) if who == tuple(range(len(who))) else jnp.asarray(who, I32)
+
+
+def rows_of(who):
+    """The observers as the index of their rows in an array with a row a slot, x[rows_of(who)]. Slots that stand
+    a constant step apart, in rising order, are a slice (the first ones, every second one, a single one), any
+    others are gathered: said here alone, so no caller has a case of its own."""
+    first, step = who[0] if who else 0, who[1] - who[0] if len(who) > 1 else 1
+    if step > 0 and who == tuple(range(first, first + step * len(who), step)):
+        return slice(first, first + step * len(who), step)
+    return index(who)
+
+
+def others(o, st, who):
     """Each observer's blocks: the first described(w) present characters but itself, in slot order, -1
-    where fewer are present. [agents, described]."""
-    cap, n = o.world.capacity, o.world.agents
+    where fewer are present. [observers, described]."""
+    cap, n = o.world.capacity, len(who)
     slots = jnp.arange(cap)
-    shown = (st["present"] != 0)[None, :] & (slots[None, :] != jnp.arange(n)[:, None])   # [observer, slot]
+    shown = (st["present"] != 0)[None, :] & (slots[None, :] != index(who)[:, None])   # [observer, slot]
     rank = jnp.cumsum(shown.astype(I32), axis=1) - 1
     out = []
     for b in range(described(o.world)):
@@ -202,24 +244,56 @@ def admits(channel, data, facing, dx, dy):
     return inside | (facing < 0) | (facing >= count) | ((dx == 0) & (dy == 0))
 
 
-def reveal_at(o, od, st, observer, bx, by, ally, hidden, clear):
-    """What the observer perceives of something at pixel (bx, by) (a character, or a cast), as a
-    reveal mask: the union of what each channel admitting it grants, with existence where anything
-    is. ally whether it is the observer's team's, hidden whether it is invisible, clear whether the
-    line from the observer to it is (only read where a channel asks for one)."""
-    k = o
-    shape = jnp.broadcast_shapes(jnp.shape(observer), jnp.shape(bx), jnp.shape(ally), jnp.shape(hidden))
-    if o.full:
-        return jnp.full(shape, k("ObsLayout.ALL"), I32)
+class Sight(NamedTuple):
+    """An observation mode as an observer perceives by it: the static channels and their data, whether
+    it shows everything, and whether it marches a line to a cast or a flag."""
+    full: bool
+    channels: tuple
+    data: tuple
+    cast_sight: bool
+
+
+def sight_of_mode(mode):
+    """A Sight from an observation mode as an export writes one (its scenario's "observability")."""
+    channels, data = _channels(mode)
+    return Sight(bool(mode["full"]), channels, data, _marches(mode))
+
+
+def learners_sight(o, od):
+    """The sight the observation is made by: the scenario's own."""
+    return Sight(o.full, o.channels, od["channels"], o.cast_sight)
+
+
+def bots_sight(o, od):
+    """The sight the full bots are told by: the export's, whatever the learners are told."""
+    return Sight(o.bots["full"], o.bots["channels"], od["bots"], o.bots["cast_sight"])
+
+
+def reveal_at(o, od, by_sight, st, observer, kind, bx, by, ally, alive, visible, clear):
+    """What the observer perceives by a sight of something at pixel (bx, by), a character, a flag or
+    a cast by its kind (screen.py's), as a mask: the union of what each channel admitting it grants,
+    the groups and beside them that a view tells its place (ObsLayout.VIEW), with existence where
+    anything is. ally whether it is the observer's team's; alive and visible a character's, true of
+    a flag, a hidden carrier's too, and of a cast; clear whether the line from the observer to it is
+    (only read where a channel asks for one)."""
+    k, w = o, o.world
+    shape = jnp.broadcast_shapes(jnp.shape(observer), jnp.shape(bx), jnp.shape(ally), jnp.shape(visible))
+    if by_sight.full:
+        return jnp.full(shape, k("ObsLayout.WHOLE"), I32)
     ax, ay = pairs.pixel(k, st["posX"])[observer], pairs.pixel(k, st["posY"])[observer]
     dx, dy = jmath.sub(bx, ax), jmath.sub(by, ay)
     mask = jnp.zeros(shape, I32)
-    for c, cd in zip(o.channels, od["channels"]):
+    for c, cd in zip(by_sight.channels, by_sight.data):
         ok = jnp.ones(shape, bool)
         if c["alliesOnly"]:
             ok = ok & ally
         if c["respectInvisibility"]:
-            ok = ok & ~hidden
+            ok = ok & visible
+        if c["minimap"]:
+            ok = ok & screen.on_map(kind, alive, visible)
+        if c["screen"]:
+            cols, rows = maps.size(w, od["world"])
+            ok = ok & screen.shows(w, jmath.shl(cols, w.shift), jmath.shl(rows, w.shift), ax, ay, bx, by)
         ok = ok & ((cd["range"] <= 0) | jmath.within(ax, ay, bx, by, cd["range"]))    # a range of 0 is none
         ok = ok & admits(c, cd, st["facing"][observer], dx, dy)
         if c["requireLineOfSight"]:
@@ -233,16 +307,17 @@ def allies(st, a, b):
     return (st["team"][a] == st["team"][b]) & (st["team"][b] != 0)
 
 
-def reveal(o, od, st, sees):
-    """What every character perceives of every other: [observer, target] reveal masks. Itself whole,
-    an absent character not at all."""
+def reveal(o, od, by_sight, st, sees):
+    """What every character perceives of every other by a sight: [observer, target] reveal masks.
+    Itself whole, an absent character not at all."""
     k = o
     cap = o.world.capacity
     me, t = jnp.arange(cap)[:, None], jnp.arange(cap)[None, :]
     px, py = pairs.pixel(k, st["posX"]), pairs.pixel(k, st["posY"])
-    r = reveal_at(o, od, st, me, px[t], py[t], allies(st, me, t), st["visible"][t] == 0, sees)
+    r = reveal_at(o, od, by_sight, st, me, screen.CHARACTER, px[t], py[t], allies(st, me, t),
+                  st["alive"][t] != 0, st["visible"][t] != 0, sees)
     r = jnp.where(st["present"][t] == 0, k("ObsLayout.NONE"), r)
-    return jnp.where(me == t, k("ObsLayout.ALL"), r)
+    return jnp.where(me == t, k("ObsLayout.WHOLE"), r)
 
 
 # ---- A state's facts, made once ----
@@ -250,19 +325,34 @@ def reveal(o, od, st, sees):
 class Facts(NamedTuple):
     """What a state hands on to every part that reads it, made once a state by facts() and taken as
     an argument everywhere else (check_jaxenv's FACTS): who sees whom ([capacity, capacity]), what
-    each character perceives of each ([capacity, capacity] reveal masks), and each character's casts
-    (spells [capacity, 32], place)."""
+    each character perceives of each by the scenario's sight ([capacity, capacity] reveal masks), each
+    character's casts (spells [capacity, 32], place); and by the sight the full bots are told by the
+    same masks and which team's flag each perceives (bool [capacity, teams]), None where no slot holds
+    such a bot, the flags outside capture the flag too."""
     sees: jnp.ndarray
     every: jnp.ndarray
     spells: jnp.ndarray
     place: dict
+    bots: jnp.ndarray = None
+    bot_flags: jnp.ndarray = None
 
 
 def facts(o, od, st):
     """The state's facts, each computed once: the observation, the critic and the mask take them."""
     sees = gates.sight_of(o.world, od["world"], st)
     spells, place = casts(o, od, st)
-    return Facts(sees=sees, every=reveal(o, od, st, sees), spells=spells, place=place)
+    every = reveal(o, od, learners_sight(o, od), st, sees)
+    bots = None if o.bots is None else every if o.learners_as_bots else reveal(o, od, bots_sight(o, od), st, sees)
+    return Facts(sees=sees, every=every, spells=spells, place=place, bots=bots, bot_flags=_bot_flags(o, od, st))
+
+
+def _bot_flags(o, od, st):
+    """Which team's flag each character perceives by the full bots' sight (Facts.bot_flags)."""
+    if o.bots is None or o.world.scenario["modeName"] != "ctf":
+        return None
+    who, by_sight = jnp.arange(o.world.capacity), bots_sight(o, od)
+    return jnp.stack([jnp.zeros((o.world.capacity,), bool)]
+                     + [observed_flag(o, od, by_sight, st, who, t)[0] for t in range(1, st["flagState"].shape[0])], axis=1)
 
 
 # ---- The observation ----
@@ -287,33 +377,34 @@ def _cast_elements(o, st, observer, caster, place, c, r):
     ])
 
 
-def observation(o, od, st, f):
-    """Every agent's observation as pairs: (num, den), each [agents, obsPairs]. f is the state's
+def observation(o, od, st, f, who):
+    """The observers' observations as pairs: (num, den), each [observers, obsPairs]. f is the state's
     facts (facts)."""
     k = o
-    n, cap = o.world.agents, o.world.capacity
-    me = jnp.arange(n)
+    n, cap = len(who), o.world.capacity
+    me = index(who)
     spells, place, every = f.spells, f.place, f.every
     carrying = objectives.carried(o, st) != 0
     out = []
     # The agent's own block
-    out += [(a[:n], b[:n]) for a, b in obsfields.own(k, st)]
+    out += [(a[rows_of(who)], b[rows_of(who)]) for a, b in obsfields.own(k, st)]
     out += [pairs.flag(spells[me, s]) for s in range(k("ObsLayout.SPELLS"))]
     for c in range(k("ObsLayout.CAST_PLACES")):
-        out += _cast_elements(o, st, me, me, place, c, jnp.full((n,), k("ObsLayout.ALL"), I32))
-    out.append(pairs.flag(carrying[:n]))
+        out += _cast_elements(o, st, me, me, place, c, jnp.full((n,), k("ObsLayout.WHOLE"), I32))
+    out.append(pairs.flag(carrying[rows_of(who)]))
     # The objectives: capture the flag's flags, domination's capture places, every team mode's scores
-    # and limit, Monster Attack's counts, each zeros where its mode is not the round's
+    # and limit, Monster Attack's counts, each zeros where its mode is not the round's; then the shops
     out += flags(o, od, st, me)
     out += captures(o, od, st, me)
     out += [(jnp.broadcast_to(a, (n,)), jnp.broadcast_to(b, (n,))) for a, b in scores(o, od, st, me)]
     out += [(jnp.broadcast_to(a, (n,)), jnp.broadcast_to(b, (n,))) for a, b in ma_counts(o, od, st)]
+    out.append(shops(o, od, st, me))
     # Each other character's block: the known flags, the fields (generated), its spells, its casts
-    ids = others(o, st)                                                          # [agents, blocks]
+    ids = others(o, st, who)                                                     # [observers, blocks]
     t = jnp.clip(ids, 0, cap - 1)
     obs_ = jnp.broadcast_to(me[:, None], ids.shape)
     r = jnp.where(ids < 0, k("ObsLayout.NONE"), every[obs_, t])
-    block = [pairs.flag((r & k("ObsLayout." + g)) != 0) for g in KNOWN]
+    block = [pairs.flag((r & k("ObsLayout." + g)) != 0) for g in obsfields.KNOWN]
     for num, den in obsfields.other(k, st, f.sees, carrying, every):
         num, den = jnp.broadcast_to(num, (cap, cap))[obs_, t], jnp.broadcast_to(den, (cap, cap))[obs_, t]
         block.append((jnp.where(ids < 0, 0, num), jnp.where(ids < 0, 1, den)))
@@ -321,16 +412,17 @@ def observation(o, od, st, f):
     block += [pairs.flag(status & spells[t, s]) for s in range(k("ObsLayout.SPELLS"))]
     for c in range(k("ObsLayout.CAST_PLACES")):
         cx, cy = place["x"][t, c], place["y"][t, c]
-        clear = cast_sight(o, od, st, obs_, cx, cy) if o.cast_sight else jnp.ones(ids.shape, bool)
-        rc = reveal_at(o, od, st, obs_, cx, cy, allies(st, obs_, t), jnp.zeros(ids.shape, bool), clear)
+        there = jnp.ones(ids.shape, bool)
+        clear = cast_sight(o, od, st, obs_, cx, cy) if o.cast_sight else there
+        rc = reveal_at(o, od, learners_sight(o, od), st, obs_, screen.CAST, cx, cy, allies(st, obs_, t), there, there, clear)
         block += _cast_elements(o, st, obs_, jnp.where(ids < 0, -1, t), place, c, rc)
-    num_b, den_b = pairs.stack(block)                                             # [agents, blocks, per block]
-    own_num, own_den = pairs.stack(out)
+    num_b, den_b = pairs.stack(block)                                             # [observers, blocks, per block]
+    own_num, own_den = pairs.lay(out, (n,))
     parts_num = [own_num, num_b.reshape(n, -1)]
     parts_den = [own_den, den_b.reshape(n, -1)]
     # The terrain round the agent's own block, walk flags then sight flags, rows from the top left
     if o.terrain > 0:
-        tn, td = terrain(o, od, st)
+        tn, td = terrain(o, od, st, who)
         parts_num.append(tn)
         parts_den.append(td)
     if o.clock:
@@ -341,11 +433,11 @@ def observation(o, od, st, f):
     return num, den
 
 
-def observed_flag(o, od, st, me, t):
-    """Where the observers me perceive team t's flag (ObsEncoder.observedFlagAt), in capture the flag:
+def observed_flag(o, od, by_sight, st, me, t):
+    """Where the observers me perceive team t's flag by a sight (ObsEncoder.observedFlagAt), in capture the flag:
     (seen [observers], x, y, in the round). POSITION at the flag's place, tested there as a cast's
     place is, an ally's where it is the observer's team's or its carrier is of the observer's team.
-    The one rule the observation's flags and the macro layout's flag landmarks read."""
+    The one rule the observation's flags, the macro layout's flag landmarks and a full bot's view read."""
     k, w, wd = o, o.world, od["world"]
     n = me.shape[0]
     x, y, live = objectives.place(w, wd, st)
@@ -353,8 +445,9 @@ def observed_flag(o, od, st, me, t):
     s = st["flagState"][t]
     carrier = jnp.clip(st["flagCarrier"][t], 0, st["present"].shape[0] - 1)
     ally = jnp.where(s == k("World.FLAG_CARRIED"), (st["team"][carrier] == mine) & (mine != 0), mine == t)
-    clear = cast_sight(o, od, st, me, x[t], y[t]) if o.cast_sight else jnp.ones((n,), bool)
-    r = reveal_at(o, od, st, me, x[t], y[t], ally, jnp.zeros((n,), bool), clear)
+    there = jnp.ones((n,), bool)
+    clear = cast_sight(o, od, st, me, x[t], y[t]) if by_sight.cast_sight else there
+    r = reveal_at(o, od, by_sight, st, me, screen.FLAG, x[t], y[t], ally, there, there, clear)
     return (r & k("ObsLayout.POSITION")) != 0, x[t], y[t], live[t]
 
 
@@ -374,7 +467,7 @@ def flags(o, od, st, me):
     out = []
     for t in range(1, k("ObsLayout.FLAG_PLACES") + 1):
         s = st["flagState"][t]
-        where, x, y, live = observed_flag(o, od, st, me, t)
+        where, x, y, live = observed_flag(o, od, learners_sight(o, od), st, me, t)
         out += pairs.gated(live, [
             pairs.flag(where),
             *pairs.gated(where, [pairs.put(jmath.sub(x, ax), k("ObsLayout.POSITION_SCALE")),
@@ -383,6 +476,25 @@ def flags(o, od, st, me):
             pairs.flag(mine == t),
         ])
     return out
+
+
+def map_point(k, st, me, x, y):
+    """A point the map has, as the minimap marks it (ObsEncoder.mapPoint): known, and where it is
+    from each observer of me. x and y broadcast against me, so many points are one question."""
+    dx, dy = jmath.sub(x, pairs.pixel(k, st["posX"])[me]), jmath.sub(y, pairs.pixel(k, st["posY"])[me])
+    scale = k("ObsLayout.POSITION_SCALE")
+    return [pairs.flag(jnp.ones(dx.shape, bool)), pairs.put(dx, scale), pairs.put(dy, scale)]
+
+
+def shops(o, od, st, me):
+    """The shops (ObsEncoder.shops) for the observers me, in every mode: for each of the map's first
+    SHOP_PLACES, that the map has it and where it is; zeros for a place the map lacks. One pair
+    [observers, numbers]."""
+    places = o("ObsLayout.SHOP_PLACES")
+    if "shop" not in o.world.points:
+        return pairs.zero(me.shape + (places * o.shop_fields,))
+    point = maps.shop_points(o.world, od["world"], places)
+    return pairs.beside(pairs.gated(point["present"] != 0, map_point(o, st, me[:, None], point["x"], point["y"])))
 
 
 def captures(o, od, st, me):
@@ -397,16 +509,12 @@ def captures(o, od, st, me):
     if o.world.scenario["modeName"] != "dom":
         return [pairs.zero((n,)) for _ in range(places * o.capture_fields)]
     point = maps.capture_points(o.world, od["world"], st["capOwner"].shape[0])
-    ax, ay = pairs.pixel(k, st["posX"])[me], pairs.pixel(k, st["posY"])[me]
     mine = st["team"][me]
     milli = o.world.settings["balance"]["CAPTURE_MILLIS"]
     out = []
     for c in range(places):
         owner, counting = st["capOwner"][c], st["capTeam"][c]
-        out += pairs.gated(point["present"][c] != 0, [
-            pairs.flag(jnp.ones((n,), bool)),
-            pairs.put(jmath.sub(point["x"][c], ax), k("ObsLayout.POSITION_SCALE")),
-            pairs.put(jmath.sub(point["y"][c], ay), k("ObsLayout.POSITION_SCALE")),
+        out += pairs.gated(point["present"][c] != 0, map_point(k, st, me, point["x"][c], point["y"][c]) + [
             pairs.flag((owner > 0) & (owner == mine)),
             pairs.flag((owner > 0) & (owner != mine)),
             pairs.flag((counting > 0) & (counting == mine)),
@@ -449,12 +557,12 @@ def cast_sight(o, od, st, observer, x, y):
     return sight.line_of_sight(o.world, od["world"], ax, ay, x, y)
 
 
-def terrain(o, od, st):
-    """The walk then the sight flags of the cells within the radius of each agent's own: [agents, 2 (2r + 1)^2]."""
+def terrain(o, od, st, who):
+    """The walk then the sight flags of the cells within the radius of each observer's own: [observers, 2 (2r + 1)^2]."""
     k = o
-    n, r = o.world.agents, o.terrain
-    bx = maps.block(o.world, pairs.pixel(k, st["posX"])[:n])
-    by = maps.block(o.world, pairs.pixel(k, st["posY"])[:n])
+    n, r = len(who), o.terrain
+    bx = maps.block(o.world, pairs.pixel(k, st["posX"])[rows_of(who)])
+    by = maps.block(o.world, pairs.pixel(k, st["posY"])[rows_of(who)])
     off = jnp.arange(-r, r + 1)
     x = bx[:, None, None] + off[None, None, :]
     y = by[:, None, None] + off[None, :, None]
@@ -494,10 +602,10 @@ def critic(o, od, st, f):
             pairs.put(place["row"][:, c], k("ObsLayout.SPELL_ROWS")),
             pairs.put(place["tier"][:, c], k("ObsLayout.SPELL_PLACES")),
         ])
-    num, den = pairs.stack(per)                                                  # [capacity, per character]
+    num, den = pairs.lay(per, (o.world.capacity,))                               # [capacity, per character]
     # The objectives (SagaEnv.statePairs), ungated and absolute: each flag's state and place, each
     # capture place, each team's points then the limit, Monster Attack's counts, each zeros where its
-    # mode is not the round's
+    # mode is not the round's; then the shops, in every mode
     rest = critic_flags(o, od, st) + critic_captures(o, od, st)
     places, scale = k("ObsLayout.SCORE_PLACES"), k("ObsLayout.SCORE_SCALE")
     if o.world.scenario["modeName"] == "dm":
@@ -506,9 +614,10 @@ def critic(o, od, st, f):
         rest += [pairs.put(step.score_of(o.world, st, t), scale) for t in range(1, places + 1)]
         rest.append(pairs.put(od["world"]["scenario"]["scoreLimit"], scale))
     rest += ma_counts(o, od, st)
+    rest.append(critic_shops(o, od))
     rest.append(pairs.put(st["tick"], od["world"]["scenario"]["episodeTicks"]))
     rest.append(pairs.put(st["tick"], k("SagaEnv.STATE_TICKS")))
-    rest_num, rest_den = pairs.stack(rest)
+    rest_num, rest_den = pairs.lay(rest, ())
     return (jnp.concatenate([num[:chars].reshape(-1), rest_num]),
             jnp.concatenate([den[:chars].reshape(-1), rest_den]))
 
@@ -529,6 +638,21 @@ def critic_flags(o, od, st):
     return out
 
 
+def critic_point(k, x, y):
+    """A point the map has, for the critic (SagaEnv.mapPoint): known, x, y."""
+    return [pairs.flag(jnp.ones(x.shape, bool)), pairs.put(x, k("ObsLayout.POSITION_SCALE")), pairs.put(y, k("ObsLayout.POSITION_SCALE"))]
+
+
+def critic_shops(o, od):
+    """Each shop for the critic (SagaEnv.statePairs), absolute, in every mode: known, x, y; zeros for
+    a place the map lacks. One pair [numbers]."""
+    places = o("ObsLayout.SHOP_PLACES")
+    if "shop" not in o.world.points:
+        return pairs.zero((places * o("ObsLayout.STATE_SHOP_FIELDS"),))
+    point = maps.shop_points(o.world, od["world"], places)
+    return pairs.beside(pairs.gated(point["present"] != 0, critic_point(o, point["x"], point["y"])))
+
+
 def critic_captures(o, od, st):
     """Each capture place for the critic (SagaEnv.statePairs), absolute: known, x, y, the holder's and
     the counting team's numbers, the count; zeros for a place the map lacks, and in every other mode."""
@@ -541,9 +665,7 @@ def critic_captures(o, od, st):
     out = []
     for c in range(places):
         out += pairs.gated(point["present"][c] != 0, [
-            pairs.flag(True),
-            pairs.put(point["x"][c], k("ObsLayout.POSITION_SCALE")),
-            pairs.put(point["y"][c], k("ObsLayout.POSITION_SCALE")),
+            *critic_point(k, point["x"][c], point["y"][c]),
             pairs.whole(jnp.maximum(0, st["capOwner"][c].astype(I32))),
             pairs.whole(jnp.maximum(0, st["capTeam"][c].astype(I32))),
             pairs.put(st["capProgress"][c], milli),
@@ -569,33 +691,33 @@ def actions(k, targets):
     return step.economy_first(k, targets) + k("Actions.ECONOMY")
 
 
-def mask(o, od, st, f):
-    """Every agent's mask, [agents, actions] as 0 or 1: the moves of the state after phase 1; the
+def mask(o, od, st, f, who):
+    """The observers' masks, [observers, actions] as 0 or 1: the moves of the state after phase 1; the
     slots, the casts, the items, the purchases and progression's blocks of the state as it stands,
     which the order block meets. f is the state's facts (facts)."""
     advanced, _, _ = step.before_actions(o.world, od["world"], st, None, f.sees)
-    out = mask_moves(o, advanced) | mask_slots(o, od, st)
-    for part in _economy_parts(o, od, st, f):
+    out = mask_moves(o, advanced, who) | mask_slots(o, od, st, who)
+    for part in _economy_parts(o, od, st, f, who):
         out = out | part()
     return out
 
 
-def mask_economy(o, od, st, f):
-    """The mask's blocks past the moves and the slots, of the state as it stands, [agents, actions] in
+def mask_economy(o, od, st, f, who):
+    """The mask's blocks past the moves and the slots, of the state as it stands, [observers, actions] in
     the primitive layout: the casts and the items (mask_orders), the purchases and progression's. The
     macro layout reads its economy's range of it (macro.base), so a block added to _economy_parts
     reaches both layouts."""
-    parts = _economy_parts(o, od, st, f)
+    parts = _economy_parts(o, od, st, f, who)
     out = parts[0]()
     for part in parts[1:]:
         out = out | part()
     return out
 
 
-def _economy_parts(o, od, st, f):
+def _economy_parts(o, od, st, f, who):
     """The one list of the mask's blocks past the moves and the slots, in the order mask joins them:
     each a function, called where it is joined, so a program traces each block where it is used."""
-    return (lambda: mask_orders(o, od, st, f), lambda: mask_buy(o, od, st), lambda: mask_progression(o, od, st))
+    return (lambda: mask_orders(o, od, st, f, who), lambda: mask_buy(o, od, st, who), lambda: mask_progression(o, od, st, who))
 
 
 def own_mask(o, progression):
@@ -606,8 +728,8 @@ def own_mask(o, progression):
     return (not progression) != (not o.world.scenario["progression"])
 
 
-def mask_as(o, od, st, given, progression):
-    """The mask `given` (mask's, of state st) as an encoder of its own progression reads it
+def mask_as(o, od, st, given, who, progression):
+    """The mask `given` (mask's, of state st and these observers) as an encoder of its own progression reads it
     (own_mask). The blocks are recomputed where the two differ, a static choice; where they agree it
     is `given`."""
     if not own_mask(o, progression):
@@ -615,31 +737,31 @@ def mask_as(o, od, st, given, progression):
     # Progression's four blocks lie together, learning first, before the purchases (Actions.ECON_*)
     first = step.economy_first(o, described(o.world))
     blocks = jnp.zeros(given.shape[-1], bool).at[first + o("Actions.ECON_LEARN"):first + o("Actions.ECON_BUY")].set(True)
-    return jnp.where(blocks, mask_progression(o, od, st, progression), given)
+    return jnp.where(blocks, mask_progression(o, od, st, who, progression), given)
 
 
-def mask_orders(o, od, st, f):
-    """The casts and the items an agent present may order, [agents, actions] as 0 or 1.
+def mask_orders(o, od, st, f, who):
+    """The casts and the items an observer present may order, [observers, actions] as 0 or 1.
 
     The selected slot's ability: one aimed at a character on each target the agent perceives
     where it is (its block's, the observation's rule, so an aim never probes what is unseen), else
     untargeted; each castable (gates.castable) with a pool row free. A bag slot's item where usable
     (gates.usable), a timed one with a pool row free."""
     k, w = o, o.world
-    n, cap = w.agents, w.capacity
+    n, cap = len(who), w.capacity
     total = actions(k, described(o.world))
-    me = jnp.arange(n)
-    present = st["present"][:n] != 0
-    selected = st["hotbar"][me, jnp.clip(st["selectedSlot"][:n], 0, st["hotbar"].shape[1] - 1)]
+    me = index(who)
+    present = st["present"][rows_of(who)] != 0
+    selected = st["hotbar"][me, jnp.clip(st["selectedSlot"][rows_of(who)], 0, st["hotbar"].shape[1] - 1)]
     aimed = gates.needs_target(w, selected)
     free = pool.free_rows(w, st).any()
-    ids = others(o, st)                                                          # [agents, described]
+    ids = others(o, st, who)                                                     # [observers, described]
     t = jnp.clip(ids, 0, cap - 1)
     seen = (ids >= 0) & ((f.every[me[:, None], t] & k("ObsLayout.POSITION")) != 0)
     on_target = present[:, None] & aimed[:, None] & seen & free & gates.castable(w, od["world"], st, f.sees, me[:, None], selected[:, None], t)
     untargeted = present & ~aimed & free & gates.castable(w, od["world"], st, f.sees, me, selected, -1)
-    bag = st["bag"][:n, :k("Actions.BAG_SLOTS")]
-    items = present[:, None] & gates.usable(w, od["world"], st)[:n, :k("Actions.BAG_SLOTS")] & (~gates.timed(w, bag) | free)
+    bag = st["bag"][rows_of(who), :k("Actions.BAG_SLOTS")]
+    items = present[:, None] & gates.usable(w, od["world"], st)[rows_of(who), :k("Actions.BAG_SLOTS")] & (~gates.timed(w, bag) | free)
     out = jnp.zeros((n, total), I32)
     out = out.at[:, k("Actions.USE_UNTARGETED")].set(untargeted.astype(I32))
     first = k("Actions.USE_ON_TARGET_FIRST")
@@ -656,7 +778,7 @@ def to_world_action(o, st, me, a):
     k = o
     mine, theirs = described(o.world), step.action_targets(o.world)
     first = k("Actions.USE_ON_TARGET_FIRST")
-    ids = others(o, st)[me]                                                      # [described]
+    ids = others(o, st, everyone(o.world))[me]                                   # [described]; me may be data
     t = jnp.clip(a - first, 0, max(mine - 1, 0))
     slot = ids[t] if mine > 0 else jnp.int32(-1)
     index = jnp.where(slot < me, slot, slot - 1)
@@ -665,40 +787,40 @@ def to_world_action(o, st, me, a):
     return jnp.where(a < first, a, jnp.where(on_target, target, a - mine + theirs)).astype(I32)
 
 
-def mask_moves(o, advanced):
-    """The no-op always; moving and stopping for an agent present, alive, neither stunned nor
-    thrown, of the state after phase 1. [agents, actions] as 0 or 1."""
-    k, n = o, o.world.agents
+def mask_moves(o, advanced, who):
+    """The no-op always; moving and stopping for an observer present, alive, neither stunned nor
+    thrown, of the state after phase 1. [observers, actions] as 0 or 1."""
+    k = o
     total = actions(k, described(o.world))
     st = advanced
     free = (st["present"] != 0) & (st["alive"] != 0) & ~((st["lockTicks"] > 0) | (st["kbRemaining"] > 0))
     idx = jnp.arange(total)
     moves = (idx >= k("Actions.MOVE_FIRST")) & (idx <= k("Actions.STOP"))
-    out = (idx == k("Actions.NOOP"))[None, :] | (moves[None, :] & free[:n, None])
+    out = (idx == k("Actions.NOOP"))[None, :] | (moves[None, :] & free[rows_of(who), None])
     return out.astype(I32)
 
 
-def mask_slots(o, od, st):
-    """A slot may be selected where it holds an ability the game can execute, for an agent present.
-    [agents, actions] as 0 or 1, the slot block alone."""
-    k, n = o, o.world.agents
+def mask_slots(o, od, st, who):
+    """A slot may be selected where it holds an ability the game can execute, for an observer present.
+    [observers, actions] as 0 or 1, the slot block alone."""
+    k, n = o, len(who)
     total = actions(k, described(o.world))
     ab = core.table(o.world, "abilities")
-    bar = st["hotbar"][:n]                                                       # [agents, slots]
+    bar = st["hotbar"][rows_of(who)]                                                  # [observers, slots]
     rows = core.rows(o.world, "abilities")
     held = (bar >= 0) & (bar < rows)
     executable = held & (ab["present"][jnp.clip(bar, 0, rows - 1)] != 0) & (ab["supported"][jnp.clip(bar, 0, rows - 1)] != 0)
-    executable = executable & (st["present"][:n] != 0)[:, None]
+    executable = executable & (st["present"][rows_of(who)] != 0)[:, None]
     first = k("Actions.SLOT_FIRST")
     out = jnp.zeros((n, total), I32)
     return out.at[:, first:first + bar.shape[1]].set(executable.astype(I32))
 
 
-def mask_buy(o, od, st):
-    """The purchases an agent may order, [agents, actions] as 0 or 1, the buy block alone: each
+def mask_buy(o, od, st, who):
+    """The purchases an observer may order, [observers, actions] as 0 or 1, the buy block alone: each
     row of the item table (and the block's rows past it, which hold no item) where the purchase
     would not be refused (shop.refusal, World.canBuy's rule)."""
-    k, n = o, o.world.agents
+    k, n = o, len(who)
     w = o.world
     total = actions(k, described(o.world))
     slots = k("Actions.BUY_SLOTS")
@@ -706,17 +828,17 @@ def mask_buy(o, od, st):
     ok = shop.refusal(w, od["world"], st, jnp.broadcast_to(jnp.arange(slots, dtype=I32), (cap, slots)))
     first = step.economy_first(k, described(o.world)) + k("Actions.ECON_BUY")
     out = jnp.zeros((n, total), I32)
-    return out.at[:, first:first + slots].set((ok[:n] == w("World.BUY_OK")).astype(I32))
+    return out.at[:, first:first + slots].set((ok[rows_of(who)] == w("World.BUY_OK")).astype(I32))
 
 
-def mask_progression(o, od, st, progression=None):
-    """The economy's blocks of learning, placing, clearing and spending, [agents, actions] as 0 or 1
+def mask_progression(o, od, st, who, progression=None):
+    """The economy's blocks of learning, placing, clearing and spending, [observers, actions] as 0 or 1
     (ObsEncoder.economy): a row's learn where its next may be learned now (gates.can_learn, the
     order's own rule), a row's place where one of it is learned, a slot's clear where it holds an
     ability, and every spend where a skill point is held. Closed where the scenario has no
     progression, a static choice, as the game's encoder closes them; progression, where given, is an
     encoder's own flag in its place (mask_as)."""
-    k, n = o, o.world.agents
+    k, n = o, len(who)
     w = o.world
     total = actions(k, described(o.world))
     if not (w.scenario["progression"] if progression is None else progression):
@@ -725,9 +847,9 @@ def mask_progression(o, od, st, progression=None):
     rows, stats = k("Actions.LEARN_ROWS"), k("Actions.STATS")
     slots = st["hotbar"].shape[1]
     out = jnp.zeros((n, total), I32)
-    for at, size, ok in ((k("Actions.ECON_LEARN"), rows, gates.can_learn(w, st)[:n]),
-                         (k("Actions.ECON_PLACE"), rows, gates.deepest_learned(w, st)[:n] >= 0),
-                         (k("Actions.ECON_CLEAR"), slots, st["hotbar"][:n] >= 0),
-                         (k("Actions.ECON_SPEND"), stats, jnp.broadcast_to((st["skillPoints"][:n] > 0)[:, None], (n, stats)))):
+    for at, size, ok in ((k("Actions.ECON_LEARN"), rows, gates.can_learn(w, st)[rows_of(who)]),
+                         (k("Actions.ECON_PLACE"), rows, gates.deepest_learned(w, st)[rows_of(who)] >= 0),
+                         (k("Actions.ECON_CLEAR"), slots, st["hotbar"][rows_of(who)] >= 0),
+                         (k("Actions.ECON_SPEND"), stats, jnp.broadcast_to((st["skillPoints"][rows_of(who)] > 0)[:, None], (n, stats)))):
         out = out.at[:, first + at:first + at + size].set(ok.astype(I32))
     return out

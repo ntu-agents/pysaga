@@ -66,7 +66,7 @@ An observation has these fields:
 | `since_last` | the ticks since this character's last observation (`None` for its first) |
 | `vector`, `mask` | the reinforcement learning observation and action mask |
 | `fields` | the same numbers by name |
-| `summary` | the fields that are not zero, one `name: value` a line |
+| `summary` | the fields that are not zero, one `name: value` a line. An ability or an item is written as two numbers, which the reference explains ([Observations](rl-reference.md#3-observations)) |
 | `legal` | the names of the actions the mask allows |
 | `budget` | the tick length, the decision interval in ticks and ms, what an answer costs under this clock, and the last answer's latency |
 
@@ -168,7 +168,8 @@ each a bar with its value and maximum. Below them, at the right edge, are the ic
 game's windows, as a player sees them. While the character's cooldown runs, every icon is greyed, as in the game,
 and the slot holding the ability the cooldown is for is swept, dark from the top by the share of
 that ability's cooldown still to run. The HUD shows only the character's own state, which its
-observation holds already, namely its ability bar, its selection, its cooldown and its status bars. It never shows the
+observation holds already, namely its ability bar, its selection, its cooldown and its status bars. The coins, the unspent
+points, the learned abilities and the bag are in the observation and not in the picture, since a player opens a window to read them. It never shows the
 chat, open windows or marks of players out of view. A view too small to hold the HUD whole is
 refused when the first frame is drawn, with the least size it needs. The plain look takes no HUD.
 

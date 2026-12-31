@@ -23,8 +23,9 @@ from . import jmath, maps, reader
 
 #: The export's own format this package reads (Export.FORMAT, its history there): 2 since S2b, 3 carries
 #: each shop's stock (map/shop_stock) and the buy's refusal codes (World.BUY_*), 4 the replay's record
-#: ("replay") where the host gave one.
-FORMAT = 4
+#: ("replay") where the host gave one, 5 what a view tells of each question ("view") and what the full
+#: bots are told ("bot_sight"), a channel's screen and minimap among its fields.
+FORMAT = 5
 
 #: The game's versions this package was built for: a file of any other is refused. The bots and
 #: the macro action space are among them since the package plays them (Bots.VERSION,
@@ -32,7 +33,7 @@ FORMAT = 4
 #: refused so. The rest of a file's versions
 #: (generator, content, classes, commit) are recorded and refuse nothing. check_jaxenv holds each to
 #: the game's constant in the tree's sources (its GAME_VERSIONS).
-BUILT_FOR = {"dynamics": 9, "schema": 4, "actions": 1, "observation": 4, "bots": 2, "macroActions": 1}
+BUILT_FOR = {"dynamics": 12, "schema": 5, "actions": 1, "observation": 7, "bots": 6, "macroActions": 1}
 
 #: What the package implements, by the groups of an export's reach and each group's kinds. Each
 #: stage lengthens it. The world's group is what its steps compute, the environment's what the
@@ -62,13 +63,15 @@ PORTED = {"world": {"modes": ("dm", "tdm", "dom", "ctf", "ma"), "templates": ("P
                                      "npc_leash_walks_home", "npc_home_unreachable", "npc_stroll_heading",
                                      "npc_mega_corner_hit", "npc_area_past_chunk", "ma_lowest_free_slot", "ma_corpse_freed",
                                      "ma_overrun_latch", "ma_two_hunters_pick", "ma_nobody_alive",
-                                     "ma_bite_on_cooldown_end", "ma_spawn_into_left_slot")},
+                                     "ma_bite_on_cooldown_end", "ma_spawn_into_left_slot",
+                                     "sweep_caster_thrown", "hit_in_a_hold", "hold_lets_go", "guard_refuses_a_cast",
+                                     "guard_stands_in_a_sweep", "guard_after_a_return", "guard_ends_at_a_flag")},
           "environment": {"actions": ("primitive", "macro"), "settings": ("map_set",)},
           "roles": ("sampling_policy", "policy_rate", "lenient_policy", "policy_progression", "macro_policy", "scripted_bot"),
           # The built-in bots by name (Bots.byName's), each a part of bots.py: the reach names a bot's
           # slot scripted_bot alone, so env.split refuses a bot not named here, by its name
           "bots": ("melee", "hold", "chase", "flee", "kite", "kite:", "capture", "defend", "flag", "guard:", "attack:",
-                   "skillup:")}
+                   "skillup:", "full:", "play:")}
 
 
 class Refused(ValueError):
@@ -85,7 +88,7 @@ class Reserved(Refused, reader.Reserved):
     reader.Reserved both, so a listing of the corpus sets it apart as it does a reserved column."""
 
 
-#: The places format 4 reserves for what the work raised it for and has not yet written, each by
+#: The places the format reserves for what the work raised it for and has not yet written, each by
 #: its path in the export's header and what it is for: an export that holds one is refused by name
 #: until the package reads it (the work that reads it takes its line out), never read as absent.
 PLACES_RESERVED = {}
@@ -136,11 +139,19 @@ def bot_forms(name):
     return forms
 
 
-def bot_refusal(spec, agents, maps, names):
+def is_full_bot(form):
+    """Whether a built-in bot of this form plays by a build, full:BUILD or play:BUILD (Bots.built): the
+    bots that are told what a player's screen shows and no more."""
+    return form in ("full:", "play:")
+
+
+def bot_refusal(spec, agents, maps, names, constants):
     """Why a slot's built-in bot `spec` cannot play an export of `agents` slots on its maps (read_map's,
     named by names), or None: Bots.refusal, which the game's environment asked as the export was
     made, asked again of the file. guard:SLOT and attack:SLOT name one of the slots; capture and
-    defend stand on a captureable point, so every map of the export must declare one. The JAX side
+    defend stand on a captureable point, so every map of the export must declare one; full:BUILD and play:BUILD name a
+    build of the export's (constants, Builds beside the bot's own numbers, FullBot), which an export
+    written before that bot lacks. The JAX side
     plays an exported set, never a map per episode, so every map is known here."""
     if spec is None or spec.startswith(("neural:", "sample:")):
         return None
@@ -148,7 +159,7 @@ def bot_refusal(spec, agents, maps, names):
         inner = spec[len("skillup:"):]
         if inner.startswith(("neural:", "sample:")):
             return "skillup: takes a built-in bot, not a trained policy ('%s')" % spec
-        return bot_refusal(inner, agents, maps, names)
+        return bot_refusal(inner, agents, maps, names, constants)
     if spec.startswith(("guard:", "attack:")):
         number = spec[spec.index(":") + 1:]
         if not number.lstrip("-").isdigit():
@@ -156,6 +167,13 @@ def bot_refusal(spec, agents, maps, names):
         slot = int(number)
         if not 0 <= slot < agents:
             return "'%s' names slot %d, and this environment's slots are 0 to %d" % (spec, slot, agents - 1)
+    if is_full_bot(bot_form(spec)):
+        lacks = [owner for owner in ("Builds", "FullBot") if owner not in constants]
+        if lacks:
+            return "'%s' plays by the constants %s, which the export does not carry: write it again" % (spec, " and ".join(lacks))
+        builds = [name for name, one in constants["Builds"].items() if isinstance(one, dict)]
+        if spec[spec.index(":") + 1:] not in builds:
+            return "'%s' names no build: %sBUILD takes %s" % (spec, bot_form(spec), ", ".join(builds))
     if spec in ("capture", "defend"):
         spawns = [m["points"].get("spawn") or {} for m in maps]
         # Bots.firstCapture: a present spawn point that is captureable, on each map
@@ -276,6 +294,15 @@ def read_map(m, archive, where):
         raise Refused("%s: the shops' stock is not a flag for each of the %d shops and each item row"
                       % (where, shops))
     walking = {name: archive.array(array) for name, array in (m.get("walking") or {}).items()}
+    # A walk's reach goes by the parts alone (walk.joined), so a block that walks and is in no part would
+    # be reached by nobody, and nothing would say so
+    part = walking.get("nav_part")
+    if part is not None:
+        if part.shape != (rows, cols):
+            raise Refused("%s: the walking tables' parts hold %s, not the map's %d rows of %d" % (where, part.shape, rows, cols))
+        wrong = int(((part >= 0) != (terrain["walk"] != 0)).sum())
+        if wrong:
+            raise Refused("%s: the walking tables' parts are not of the blocks that can be walked on, each and no other (%d blocks)" % (where, wrong))
     return {"grid": grid, "cols": cols, "rows": rows, "block": block, "shift": shift,
             "terrain": terrain, "points": points, "shop_stock": stock, "walking": walking}
 
@@ -533,8 +560,10 @@ def sells(stock):
 #: the host; a reader asks it through present, and every test that reads the package's worlds meets
 #: each present and absent (tools/jax/corpus.py's Optional; notes/jax.md, *Optional parts*).
 OPTIONAL = {
-    # The safe walking tables, written only where a walker walks safe (Export.walks)
+    # The safe walk's keys, written only where a walker walks safe and a map holds a pad (maps.pads)
     "safe tables": lambda w, d: maps.has(d, "safe_keys"),
+    # A walker that walks safe on maps with no pad, whose walk is the monsters'
+    "safe walk, no pads": lambda w, d: maps.has(d, "plain_part") and not maps.pads(d),
     # A counted point kind with no point on any map, which maps.kinds drops: the shops
     "shop points": lambda w, d: "shop" in w.points,
     # A field one mode alone writes (reader.BY_MODE): Monster Attack's overrun
@@ -685,6 +714,38 @@ def read_monster_attack(meta, archive, path):
     return out
 
 
+def off_ground(m, x, y):
+    """Whether each pixel (x, y), of any shape, lies where nothing walks on a map as read_map gives it:
+    on a block that cannot be walked on, or past the map's edge."""
+    walk, x, y = np.asarray(m["terrain"]["walk"]) != 0, np.asarray(x, np.int32), np.asarray(y, np.int32)
+    bx, by = np.asarray(jmath.sra(x, m["shift"])), np.asarray(jmath.sra(y, m["shift"]))
+    on = (bx >= 0) & (by >= 0) & (bx < m["cols"]) & (by < m["rows"])
+    return ~(on & walk[np.clip(by, 0, m["rows"] - 1), np.clip(bx, 0, m["cols"] - 1)])
+
+
+def ground_faults(maps, names, parts, starts, fixed_shift):
+    """Where an export would place a character off the ground, a list, empty for none: a map's spawn
+    points and monsters' homes, and every present character of the bank's starts, where it stands and
+    where a death returns it, on the map its part of the bank plays (parts, (offset, count) a map).
+    The game's rule is that no present character stands where nothing walks: its map's compiler holds
+    every point to it and its moves keep it (notes/jax-bots.md, *A character stands on walkable
+    ground*). The walk's reach is the game's answer under that rule alone (walk.joined), so an export
+    that breaks it is refused and not answered."""
+    faults = []
+    for m, name, (offset, count) in zip(maps, names, parts):
+        for kind in ("spawn", "monsters"):
+            p = m["points"].get(kind) or {}
+            if not p:
+                continue
+            for k in np.flatnonzero((np.asarray(p["present"]) != 0) & off_ground(m, p["x"], p["y"])):
+                faults.append("map %s's %s point %d at (%d, %d) lies where nothing walks" % (name, kind, k, p["x"][k], p["y"][k]))
+        for does, to, place in (("stands", "at", ("posX", "posY")), ("returns", "to", ("spawnX", "spawnY"))):
+            x, y = (jmath.sra(starts[c][offset:offset + count], fixed_shift) for c in place)
+            for entry, i in np.argwhere((starts["present"][offset:offset + count] != 0) & off_ground(m, x, y)):
+                faults.append("start %d %s character %d %s (%d, %d) on map %s, where nothing walks" % (offset + entry, does, i, to, x[entry, i], y[entry, i], name))
+    return faults
+
+
 def read_policies(policies, archive):
     """The trained opponents the export carries: {sha256: (facts, {tensor: array})}.
 
@@ -760,7 +821,8 @@ class Export:
             self.map_names = [str(one["name"]) for one in held]
             for i, role in enumerate(self.scenario.get("roles") or ()):
                 if isinstance(role, dict) and "policy" in role and "sha256" not in role:
-                    why = bot_refusal(str(role["policy"]), int(self.scenario["agents"]), self.maps, self.map_names)
+                    why = bot_refusal(str(role["policy"]), int(self.scenario["agents"]), self.maps, self.map_names,
+                                      meta.get("constants") or {})
                     if why is not None:
                         raise Refused("%s: slot %d's bot: %s" % (path, i, why))
             # The static part takes the block's shift from the first map (Export.split), so every
@@ -778,6 +840,13 @@ class Export:
                     raise Refused("%s: the bank's parts %s are not each of the %d maps' entries, in order, %d in all"
                                   % (path, list(zip(offsets, counts)), len(self.maps), self.bank_size))
                 self.bank_maps = (offsets, counts)
+            size = (self.bank_size, self.capacity)
+            starts = {c: np.broadcast_to(np.asarray(entries.get(c, first[c]), np.int32), size)
+                      for c in ("present", "posX", "posY", "spawnX", "spawnY")}
+            faults = ground_faults(self.maps, self.map_names, list(zip(*self.bank_maps)) if self.bank_maps else [(0, self.bank_size)],
+                                   starts, int(self.settings["fpShift"]))
+            if faults:
+                raise Refused("%s: %s%s" % (path, faults[0], "" if len(faults) == 1 else " (%d places so)" % len(faults)))
             stocks = [one["shop_stock"] for one in self.maps]
             self.constants = meta.get("constants") or {}
             self.tables = read_tables(meta.get("tables") or {}, archive)
@@ -800,16 +869,11 @@ class Export:
             if disagree:
                 raise Refused("%s: its reach and the data the steps read disagree: %s" % (path, "; ".join(disagree)))
             self.policies = read_policies(meta.get("policies") or {}, archive)
-            # A macro runner's view before its host's first step is the game's at lag 0, after it at the
-            # host's lag (MacroRunner.view, goalTick); macro.observed_view reads SagaEnv.VIEW_LAG for
-            # both, equal only while VIEW_LAG is 0. The before-step view is not ported at a lag, so a
-            # world of the macro layout (its learners', or a trained policy's) at another is refused
-            macro_layout = self.scenario["actionSpace"]["layout"] == "macro" or any(
-                facts["layout"] == "macro" for facts, _ in self.policies.values())
+            # Every view of the package is one whose orders take effect on the next step (view.of_world):
+            # a world whose bots decide at a lag is another game to them, so it is refused
             lag = (self.constants.get("SagaEnv") or {}).get("VIEW_LAG", 0)
-            if macro_layout and lag != 0:
-                raise Refused("%s: a world of the macro layout at a view lag of %d: the macro runner's view before "
-                              "its host's first step (MacroRunner.view, lag 0) is not ported at a lag" % (path, lag))
+            if lag != 0:
+                raise Refused("%s: its bots decide at a view lag of %d, and the package's views have none" % (path, lag))
             # A trained policy's choice with nothing available is index 0 (policy.choose's argmax of
             # nothing), the game's Actions.NOOP (NeuralPolicy.act starts from it): refused if they part
             noop = (self.constants.get("Actions") or {}).get("NOOP", 0)
@@ -844,7 +908,7 @@ class Export:
         smallest power of two not below the capacity, nor below HIT_CHUNK_LEAST (a duel's and a
         2v2's 4, a 5v5's 16). One turn then holds about what one area strike can hit, every
         character, so a fight's tick takes one turn or a few: a chunk far past a tick's hits reduces
-        rows no hit fills on every turn, and one far below it adds turns (notes/jax.md, *The
+        rows no hit fills on every turn, and one far below it adds turns (notes/jax-speed.md, *The
         default chunk by capacity*, measured on the workstation). Static, from the export alone; the
         split reads it, and in the package nothing else does (check_jaxenv's CHUNK_DOOR)."""
         return max(HIT_CHUNK_LEAST, 2 ** max(self.capacity - 1, 0).bit_length())
@@ -928,7 +992,7 @@ class Export:
             hit_chunk=None if hit_chunk == "dense" else int(hit_chunk or self.own_chunk()),
             own_gathered=own_records != "dense",
             sells=sells(np.concatenate([m["shop_stock"] for m in ms], axis=0)),
-            item_kinds=self.item_kinds, scenario={k: sc[k] for k in SCENARIO_STATIC if k in sc}, constants=constants,
+            item_kinds=self.item_kinds, view=self.meta["view"], scenario={k: sc[k] for k in SCENARIO_STATIC if k in sc}, constants=constants,
             **sets)
         walks = maps.read_by(self.walked())
         the_map = maps.tables(ms[0], most, walks) if len(ms) == 1 else maps.stacked(ms, most, walks)

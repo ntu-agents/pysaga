@@ -60,14 +60,14 @@ class SagaMava:
     step reduces at a time, the package's own where not given; it changes no result."""
 
     def __init__(self, source, add_global_state=False, hit_chunk=None):
-        self.s, self.d = split(source, hit_chunk)
         self.has_global_state = bool(add_global_state)
+        self.s, self.d = split(source, hit_chunk, critic=self.has_global_state)
         self.num_agents = len(self.s.learners)
         self.time_limit = time_limit(self.s, self.d)
         shapes = jax.eval_shape(lambda: env.reset_one(self.s, self.d, jnp.uint32(0), jnp.uint32(0))[1])
         self.obs_size = shapes["obs"].shape[-1]
         self.action_dim = shapes["mask"].shape[-1]
-        self.state_size = shapes["critic"].shape[-1]
+        self.state_size = self.s.observation.critic_pairs
 
     def _observation(self, handed, step):
         n = self.num_agents

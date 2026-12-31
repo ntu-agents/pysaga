@@ -104,7 +104,10 @@ class SagaEnv(MultiAgentEnv):
         Accepts either a spec string or a mapping:
 
             "full"                          every agent sees everything
-            "los"                           the game's own rule: unobstructed line
+            "screen"                        the 900 x 600 px picture round it, walls or none
+            "screen+minimap"                all a player's screen shows: the mini map tells
+                                            where everybody else is, and on which side
+            "los"                           an unobstructed line, at any distance
             "sight:300"                     line of sight within 300 px
             "cone:300:90"                   a 90 degree forward cone
             "squad:300"                     sight, team mates always reporting
@@ -125,8 +128,8 @@ class SagaEnv(MultiAgentEnv):
         its own input size.
 
         Each channel grants a set of REVEAL GROUPS -- existence, position, health,
-        identity, status -- and an observer's knowledge is the union over the
-        channels that admit the target. So "I can hear roughly where you are but
+        side, figure, status (and identity, side and figure together) -- and an
+        observer's knowledge is the union over the channels that admit the target. So "I can hear roughly where you are but
         not what condition you are in" is expressible, and a group that is not
         revealed is zeroed with its own known flag saying so.
 
@@ -1174,14 +1177,16 @@ def _observability(Observability, spec):
     ("los+terrain:4") or "terrain": r in a mapping. It widens the observation, so a
     policy trained without it does not bind to an environment with it. The clock --
     the share of the round left, the observation's last number -- is on unless
-    "+noclock" follows the name or "clock": False stands in the mapping.
+    "+noclock" follows the name or "clock": False stands in the mapping. The mini map --
+    where every living, visible character is and on which side, and where every flag is --
+    is "+minimap" after a name or "minimap": True, off unless given, refused with "full".
     """
     if isinstance(spec, dict):
         # A key nothing reads is refused, as every other option is: a typo in a
         # mapping would otherwise build a different mode with no word said.
         allowed = (_MODE_KEYS.get(spec.get("mode")) if "mode" in spec
-                   else {"channels", "terrain", "clock"} if "channels" in spec
-                   else _CHANNEL_KEYS | {"terrain", "clock"})
+                   else {"channels"} | _SWITCHES if "channels" in spec
+                   else _CHANNEL_KEYS | _SWITCHES)
         if allowed is None:
             raise ValueError("unknown observability mode %r -- one of: %s"
                              % (spec.get("mode"), ", ".join(sorted(_MODE_KEYS))))
@@ -1195,6 +1200,9 @@ def _observability(Observability, spec):
     if isinstance(spec, dict) and "terrain" in spec:
         rest = {k: v for k, v in spec.items() if k != "terrain"}
         return _observability(Observability, rest or None).withTerrain(int(spec["terrain"]))
+    if isinstance(spec, dict) and "minimap" in spec:
+        rest = {k: v for k, v in spec.items() if k != "minimap"}
+        return _observability(Observability, rest or None).withMinimap(bool(spec["minimap"]))
     if spec is None:
         return Observability.full()
     if isinstance(spec, str):
@@ -1212,6 +1220,8 @@ def _observability(Observability, spec):
     mode = spec.get("mode")
     if mode == "full":
         return Observability.full()
+    if mode == "screen":
+        return Observability.screen()
     if mode == "los":
         return Observability.lineOfSight()
     if mode == "sight":
@@ -1231,11 +1241,11 @@ def _observability(Observability, spec):
 
 
 # The keys a mapping may hold: one channel written out, or a named mode's arguments.
-_CHANNEL_KEYS = {"range", "line_of_sight", "respect_invisibility", "allies_only", "reveals", "fov_degrees"}
-_MODE_KEYS = {"full": {"mode", "terrain", "clock"}, "los": {"mode", "terrain", "clock"},
-              "sight": {"mode", "range", "terrain", "clock"}, "squad": {"mode", "range", "terrain", "clock"},
-              "radar": {"mode", "range", "terrain", "clock"}, "cone": {"mode", "range", "fov_degrees", "terrain", "clock"},
-              "hearing": {"mode", "range", "hearing_range", "terrain", "clock"}}
+_CHANNEL_KEYS = {"range", "screen", "line_of_sight", "respect_invisibility", "allies_only", "reveals", "fov_degrees"}
+_SWITCHES = {"terrain", "clock", "minimap"}
+_MODE_KEYS = {mode: {"mode"} | args | _SWITCHES for mode, args in (
+    ("full", set()), ("screen", set()), ("los", set()), ("sight", {"range"}), ("squad", {"range"}), ("radar", {"range"}),
+    ("cone", {"range", "fov_degrees"}), ("hearing", {"range", "hearing_range"}))}
 
 
 def _channel(Channel, ObsLayout, spec):
@@ -1245,6 +1255,7 @@ def _channel(Channel, ObsLayout, spec):
                          % (spec, ", ".join(unknown), ", ".join(sorted(_CHANNEL_KEYS))))
     b = Channel.Builder()
     b.sightRangePx = int(spec.get("range", 0))
+    b.onScreen = bool(spec.get("screen", False))
     b.requireLineOfSight = bool(spec.get("line_of_sight", False))
     b.respectInvisibility = bool(spec.get("respect_invisibility", True))
     b.alliesOnly = bool(spec.get("allies_only", False))

@@ -20,6 +20,8 @@ extended there, never copied.
 The merge's bits, one for each clamp that could have bound in some order, are the tick's second
 output (tick_bits): a comparison names the rule at a first difference by them.
 """
+from typing import NamedTuple
+
 import jax.numpy as jnp
 from jax import lax
 
@@ -39,22 +41,6 @@ def pixel(w, fixed):
     return jmath.sra(fixed, w("SimConfig.FP_SHIFT"))
 
 
-def point_at(w, d, kind, px, py):
-    """The first point of a list (bounce or teleport) whose block holds the pixel, else -1.
-
-    The game walks the list in order and takes the first whose block is the pixel's; the first
-    of the matches is the same. A list is padded to the bound with rows not present, which match
-    nothing (maps.kinds); a kind the export does not list is not among the world's (w.points).
-    """
-    if kind not in w.points:
-        return jnp.full(jnp.shape(px), -1, jnp.int32)
-    points = maps.points(w, d, kind)
-    bx, by = maps.block(w, points["x"]), maps.block(w, points["y"])
-    hit = ((points["present"] != 0)
-           & (maps.block(w, px)[..., None] == bx) & (maps.block(w, py)[..., None] == by))
-    return jnp.where(hit.any(axis=-1), jnp.argmax(hit, axis=-1), -1).astype(jnp.int32)
-
-
 def placed(w, d, state, which):
     """The points a character stands on remembered afresh where `which` holds: what it arrived on.
 
@@ -64,8 +50,9 @@ def placed(w, d, state, which):
     """
     out = dict(state)
     px, py = pixel(w, state["posX"]), pixel(w, state["posY"])
-    put(w, out, "onBounce", jnp.where(which, point_at(w, d, "bounce", px, py), state["onBounce"]))
-    put(w, out, "onTeleport", jnp.where(which, point_at(w, d, "teleport", px, py), state["onTeleport"]))
+    stood = maps.point_on(w, d, maps.block(w, px), maps.block(w, py))
+    put(w, out, "onBounce", jnp.where(which, stood.bounce, state["onBounce"]))
+    put(w, out, "onTeleport", jnp.where(which, stood.teleport, state["onTeleport"]))
     return out
 
 
@@ -84,6 +71,9 @@ def respawn(w, d, state, which):
         "moveDir": none,
         "lockTicks": 0,
         "hitStunGap": 0,
+        # Protected for a while, a player alone (gates.guards); the clock has run this tick
+        "guardTicks": jnp.where(state["kind"] == 0,
+                                jmath.div(w.settings["balance"]["RETURN_GUARD_MS"], w.settings["tickMillis"]), 0),
         "npcTarget": -1,
         "npcAnswer": 0,
         "npcWait": 0,
@@ -132,7 +122,7 @@ def free_monsters(w, d, state, which):
 def clocks(w, d, state):
     """Phase 1: the tick's accumulators cleared, and each present character's clocks run.
 
-    The lock, the weapon's stun gap and the cooldown count down; a character whose respawn count
+    The lock, the weapon's stun gap, a return's protection and the cooldown count down; a character whose respawn count
     reaches zero this tick respawns, but a monster's corpse in Monster Attack, which is freed
     (free_monsters). The frees release before the respawns, which read nothing a release writes.
     """
@@ -141,7 +131,7 @@ def clocks(w, d, state):
     put(w, out, "dmgOut", jnp.zeros_like(state["dmgOut"]))
     put(w, out, "lastHitBy", jnp.full_like(state["lastHitBy"], -1))
     present = state["present"] != 0
-    for name in ("lockTicks", "hitStunGap"):
+    for name in ("lockTicks", "hitStunGap", "guardTicks"):
         v = state[name]
         put(w, out, name, jnp.where(present & (v > 0), v - 1, v))
     cooldown = state["abCooldown"]
@@ -415,9 +405,115 @@ def move(w, d, state):
 # --- phase 4 --------------------------------------------------------------------------------------
 
 def round_dir(w, heading):
-    """One pixel of a throw or a drift along a heading in 1/65536, rounded away from zero."""
+    """One pixel of a throw along a heading in 1/65536, rounded away from zero."""
     midway = jmath.shl(1, w("World.DIR_SHIFT") - 1)
     return jnp.where(heading > midway, 1, jnp.where(heading < -midway, -1, 0))
+
+
+def first_wall(w, d, px, py, stepx, stepy, most):
+    """The first pixel nothing walks on a straight run of at most `most` steps (stepx, stepy) from
+    (px, py), counted in steps from it: most + 1 where there is none. Walkability is a block's, so it
+    changes only where the run enters another block on an axis, or at its first pixel where it
+    stands on a block nothing walks: only those are asked."""
+    past, block = most + 1, 2 ** w.shift
+    edges_at = jnp.arange(len(range(0, most, block)), dtype=jnp.int32) * block
+
+    def first_edge(p, s):
+        at = maps.block(w, p)
+        ahead, behind = jmath.shl(at + 1, w.shift) - p, p - jmath.shl(at, w.shift) + 1
+        return jnp.where(s > 0, ahead, jnp.where(s < 0, behind, past))[..., None] + edges_at
+
+    k = jnp.minimum(jnp.concatenate([jnp.ones_like(px)[..., None], first_edge(px, stepx), first_edge(py, stepy)], axis=-1), past)
+    blocked = ~walkable(w, d, px[..., None] + k * stepx[..., None], py[..., None] + k * stepy[..., None]) & (k < past)
+    return jnp.min(jnp.where(blocked, k, past), axis=-1)
+
+
+def turns_x(w, d, nx, py, stepx, stepy):
+    """Whether a throw stepping (stepx, stepy) that meets a wall at column nx turns back on x, and not
+    on y (World.turnsX): one stepping on one axis alone turns on that axis; one stepping on both
+    turns x at a vertical surface."""
+    return (stepy == 0) | ((stepx != 0) & ~walkable(w, d, nx, py - 1) & ~walkable(w, d, nx, py + 1))
+
+
+class Throw(NamedTuple):
+    """What a tick's straight runs of a throw carry from one to the next (throw_run), an array a
+    character each, read and written by name."""
+    x: object                                              # the position, fixed point
+    y: object
+    px: object                                             # its pixel
+    py: object
+    left: object                                           # the distance left
+    interval: object                                       # the milliseconds the next move costs
+    hx: object                                             # the heading
+    hy: object
+    budget: object                                         # the tick's milliseconds left
+    hurt: object                                           # the damage the walls met have dealt
+    here: object                                           # whether the pixel can be walked on
+
+
+def throw_run(w, d, present, alive):
+    """One straight run of a throw (knockback): (moves, run), each on what a tick's runs carry (Throw).
+    moves says which characters can pay for a move: thrown, with distance left and the time
+    for its interval. run gives what is carried after the run, and leaves a character that cannot
+    pay for a move as it was, since it asks moves itself and does nothing where it says no. So a
+    tick needs no run once moves says no of everybody."""
+    b = w.settings["balance"]
+    most = core.bound(w, "knockback_steps")
+    ease_below, ease_step = b["KB_EASE_BELOW"], b["KB_EASE_STEP"]
+
+    def cost(t, each, eased_from):
+        # The time the first t moves of a run take: each its interval, KB_EASE_STEP more a move
+        # from the eased_from-th on (an arithmetic series; r (r - 1) is even)
+        r = jnp.maximum(t - eased_from, 0)
+        return t * each + ease_step * jmath.sra(r * (r - 1), 1)
+
+    def eased(interval, eased_from, j):
+        # The interval the j-th move starts with: KB_EASE_STEP more for each move before it from
+        # the eased_from-th on, as the game adds it a move at a time (a wrap the same)
+        return jmath.add(interval, jmath.mul(ease_step, jnp.maximum(j - eased_from, 0)))
+
+    def moves(t):
+        return present & (t.left > 0) & (t.budget >= t.interval)
+
+    def run(t):
+        px, py, hx, hy = t.px, t.py, t.hx, t.hy
+        left, interval, budget = t.left, t.interval, t.budget
+        going = moves(t)
+        stepx, stepy = round_dir(w, hx), round_dir(w, hy)
+        wall = first_wall(w, d, px, py, stepx, stepy, most)        # in moves from here
+
+        # The moves the time pays for: the most whose cost it holds, short of the wall and the
+        # distance left
+        eased_from = jnp.maximum(left - 1 - ease_below, 0)
+        each = jnp.clip(interval, 1, jnp.maximum(budget, 0) + 1)
+        limit = jnp.where(going, jnp.clip(jnp.minimum(left, wall - 1), 0, most), 0)
+        n = jnp.zeros_like(left)
+        for bit in reversed([2 ** j for j in range(most.bit_length())]):
+            more = n + bit
+            n = jnp.where((more <= limit) & (cost(more, each, eased_from) <= budget), more, n)
+
+        # The n moves made
+        budget = budget - cost(n, each, eased_from)
+        interval = eased(interval, eased_from, n)
+        left = left - n
+        px, py = px + n * stepx, py + n * stepy
+        x = jnp.where(n > 0, fixed(w, px), t.x)
+        y = jnp.where(n > 0, fixed(w, py), t.y)
+        here = t.here | (n > 0)
+
+        # The wall's step, where the time left pays for it: a crash, or a stop. A throw standing
+        # where nothing walks stops at a wall rather than crash for ever
+        meets = going & (wall <= most) & (n == wall - 1) & (left > 0) & (budget >= interval)
+        budget = jnp.where(meets, budget - jnp.maximum(1, interval), budget)
+        crash = meets & (left >= b["KB_CRASH_ABOVE"]) & here
+        left = jnp.where(meets & ~crash, 0, left)
+        turns = turns_x(w, d, px + stepx, py, stepx, stepy)
+        hx = jnp.where(crash & turns, jmath.neg(hx), hx)
+        hy = jnp.where(crash & ~turns, jmath.neg(hy), hy)
+        dealt = jnp.where(crash & alive, jmath.share(left, b["KB_CRASH_FACTOR100"]), 0)
+        hurt = jmath.add(t.hurt, jnp.maximum(dealt, 0))
+        return Throw(x=x, y=y, px=px, py=py, left=left, interval=interval, hx=hx, hy=hy, budget=budget, hurt=hurt, here=here)
+    return moves, run
 
 
 def knockback(w, d, state):
@@ -458,102 +554,24 @@ def knockback(w, d, state):
       can be walked on once the throw has moved, and is the throw's start where it has not).
     """
     out = dict(state)
-    b = w.settings["balance"]
     tick = w.settings["tickMillis"]
     shift = w("SimConfig.FP_SHIFT")
-    present = state["present"] != 0
-    alive = state["alive"] != 0
-    most = core.bound(w, "knockback_steps")
-    past = most + 1                                        # a move no run of a tick makes
-    block = 2 ** w.shift
-    # The block edges an axis can cross in a run of at most `most` moves, one a block's width
-    edges_at = jnp.arange(len(range(0, most, block)), dtype=jnp.int32) * block
-    ease_below, ease_step = b["KB_EASE_BELOW"], b["KB_EASE_STEP"]
-
-    def first_edge(p, s):
-        # The moves to the run's first pixel in the next block along an axis, past every run where
-        # the run does not step on it
-        at = maps.block(w, p)
-        ahead = jmath.shl(at + 1, w.shift) - p
-        behind = p - jmath.shl(at, w.shift) + 1
-        return jnp.where(s > 0, ahead, jnp.where(s < 0, behind, past))
-
-    def cost(t, each, eased_from):
-        # The time the first t moves of a run take: each its interval, KB_EASE_STEP more a move
-        # from the eased_from-th on (an arithmetic series; r (r - 1) is even)
-        r = jnp.maximum(t - eased_from, 0)
-        return t * each + ease_step * jmath.sra(r * (r - 1), 1)
-
-    def eased(interval, eased_from, j):
-        # The interval the j-th move starts with: KB_EASE_STEP more for each move before it from
-        # the eased_from-th on, as the game adds it a move at a time (a wrap the same)
-        return jmath.add(interval, jmath.mul(ease_step, jnp.maximum(j - eased_from, 0)))
-
-    x, y = state["posX"], state["posY"]
-    px, py = jmath.sra(x, shift), jmath.sra(y, shift)
-    left, interval = state["kbRemaining"], state["kbInterval"]
-    hx, hy = state["kbDirX"], state["kbDirY"]
-    budget = jnp.full_like(left, tick)
-    hurt = jnp.zeros_like(left)
-    here = walkable(w, d, px, py)                          # the pixel a run starts on can be walked on
-    def run(carry, _):
-        # One straight run, a scan's body (check_jaxenv's SCANS): written out as a Python loop
-        # around the bit search, JaxMARL's whole training compiled for over 45 minutes on the CPU
-        # where the scan takes about 2 (notes/jax.md, *The throw's runs as a scan*)
-        x, y, px, py, left, interval, hx, hy, budget, hurt, here = carry
-        going = present & (left > 0)
-        stepx, stepy = round_dir(w, hx), round_dir(w, hy)
-
-        # The run's first blocked pixel, in moves from here (past where none is within reach)
-        k = jnp.concatenate([jnp.ones_like(px)[..., None],
-                             first_edge(px, stepx)[..., None] + edges_at,
-                             first_edge(py, stepy)[..., None] + edges_at], axis=-1)
-        k = jnp.minimum(k, past)
-        blocked = ~walkable(w, d, px[..., None] + k * stepx[..., None], py[..., None] + k * stepy[..., None]) & (k < past)
-        wall = jnp.min(jnp.where(blocked, k, past), axis=-1)
-
-        # The moves the time pays for: the most whose cost it holds, short of the wall and the
-        # distance left
-        eased_from = jnp.maximum(left - 1 - ease_below, 0)
-        each = jnp.clip(interval, 1, jnp.maximum(budget, 0) + 1)
-        limit = jnp.where(going, jnp.clip(jnp.minimum(left, wall - 1), 0, most), 0)
-        n = jnp.zeros_like(left)
-        for bit in reversed([2 ** j for j in range(most.bit_length())]):
-            more = n + bit
-            n = jnp.where((more <= limit) & (cost(more, each, eased_from) <= budget), more, n)
-
-        # The n moves made
-        budget = budget - cost(n, each, eased_from)
-        interval = eased(interval, eased_from, n)
-        left = left - n
-        px, py = px + n * stepx, py + n * stepy
-        x = jnp.where(n > 0, fixed(w, px), x)
-        y = jnp.where(n > 0, fixed(w, py), y)
-        here = here | (n > 0)
-
-        # The wall's step, where the time left pays for it: a crash, or a stop. A throw standing
-        # where nothing walks stops at a wall rather than crash for ever
-        meets = going & (wall <= most) & (n == wall - 1) & (left > 0) & (budget >= interval)
-        budget = jnp.where(meets, budget - jnp.maximum(1, interval), budget)
-        crash = meets & (left >= b["KB_CRASH_ABOVE"]) & here
-        left = jnp.where(meets & ~crash, 0, left)
-        # A crash turns the throw on an axis it steps on: one stepping on one axis alone turns
-        # on that axis; one stepping on both turns x at a vertical surface, else y
-        nx = px + stepx
-        vertical = ~walkable(w, d, nx, py - 1) & ~walkable(w, d, nx, py + 1)
-        turns_x = (stepy == 0) | ((stepx != 0) & vertical)
-        hx = jnp.where(crash & turns_x, jmath.neg(hx), hx)
-        hy = jnp.where(crash & ~turns_x, jmath.neg(hy), hy)
-        dealt = jnp.where(crash & alive, jmath.share(left, b["KB_CRASH_FACTOR100"]), 0)
-        hurt = jmath.add(hurt, jnp.maximum(dealt, 0))
-        return (x, y, px, py, left, interval, hx, hy, budget, hurt, here), None
-
-    (x, y, px, py, left, interval, hx, hy, budget, hurt, here), _ = lax.scan(
-        run, (x, y, px, py, left, interval, hx, hy, budget, hurt, here), None,
-        length=core.bound(w, "knockback_crashes") + 1)
-    for name, value in (("posX", x), ("posY", y), ("kbRemaining", left), ("kbInterval", interval), ("kbDirX", hx), ("kbDirY", hy)):
+    moves, run = throw_run(w, d, state["present"] != 0, state["alive"] != 0)
+    px, py = jmath.sra(state["posX"], shift), jmath.sra(state["posY"], shift)
+    left = state["kbRemaining"]
+    start = Throw(x=state["posX"], y=state["posY"], px=px, py=py, left=left, interval=state["kbInterval"],
+                  hx=state["kbDirX"], hy=state["kbDirY"], budget=jnp.full_like(left, tick), hurt=jnp.zeros_like(left),
+                  here=walkable(w, d, px, py))             # the pixel a run starts on can be walked on
+    # As many runs as the tick's throws need, seldom more than one, in a structured loop: written out
+    # as a Python loop around the run's bit search, JaxMARL's whole training compiled for over 45
+    # minutes on the CPU (notes/jax-speed.md, *The throw's runs as a scan*, *The throw's runs end early*)
+    most = core.bound(w, "knockback_crashes") + 1
+    _, end = lax.while_loop(lambda c: (c[0] < most) & jnp.any(moves(c[1])), lambda c: (c[0] + 1, run(c[1])),
+                            (jnp.int32(0), start))
+    for name, value in (("posX", end.x), ("posY", end.y), ("kbRemaining", end.left), ("kbInterval", end.interval),
+                        ("kbDirX", end.hx), ("kbDirY", end.hy)):
         put(w, out, name, value)
-    return damage_queued(w, d, out, out["kbSrc"], hurt)
+    return damage_queued(w, d, out, out["kbSrc"], end.hurt)
 
 
 def damage_queued(w, d, state, source, amount):
@@ -586,29 +604,28 @@ def map_points(w, d, state):
     here = (state["present"] != 0) & (state["alive"] != 0)
     px, py = jmath.sra(state["posX"], shift), jmath.sra(state["posY"], shift)
 
-    bp = point_at(w, d, "bounce", px, py)
+    # Each row is its own list's, which the table's maker took it from (maps.points_by_block), so below
+    # only the -1 for none is held to a row, and no row is held to the list's length
+    stood = maps.point_on(w, d, maps.block(w, px), maps.block(w, py))
+    bp, tp = stood.bounce, stood.teleport
     entered = here & (bp != state["onBounce"])
     put(w, out, "onBounce", jnp.where(entered, bp, state["onBounce"]))
-    if "bounce" in w.points:
-        bounce = maps.points(w, d, "bounce")
-        k = jnp.clip(bp, 0, bounce["x"].shape[0] - 1)
-        hx, hy, far = bounce["dirX"][k], bounce["dirY"][k], bounce["distance"][k]
-        thrown = entered & (bp >= 0) & ~((hx == 0) & (hy == 0)) & (far > 0)
-        for name, value in (("kbDirX", hx), ("kbDirY", hy), ("kbRemaining", far), ("kbInterval", 1), ("kbSrc", -1)):
-            put(w, out, name, jnp.where(thrown, value, out[name]))
+    bounce = maps.points(w, d, "bounce")
+    k = jnp.maximum(bp, 0)
+    hx, hy, far = bounce["dirX"][k], bounce["dirY"][k], bounce["distance"][k]
+    thrown = entered & (bp >= 0) & ~((hx == 0) & (hy == 0)) & (far > 0)
+    for name, value in (("kbDirX", hx), ("kbDirY", hy), ("kbRemaining", far), ("kbInterval", 1), ("kbSrc", -1)):
+        put(w, out, name, jnp.where(thrown, value, out[name]))
 
-    tp = point_at(w, d, "teleport", px, py)
     arrived = here & (tp != state["onTeleport"])
     put(w, out, "onTeleport", jnp.where(arrived, tp, state["onTeleport"]))
-    if "teleport" in w.points:
-        teleport = maps.points(w, d, "teleport")
-        k = jnp.clip(tp, 0, teleport["x"].shape[0] - 1)
-        tx, ty = teleport["dstX"][k], teleport["dstY"][k]
-        sent = arrived & (tp >= 0) & walkable(w, d, tx, ty)
-        put(w, out, "posX", jnp.where(sent, fixed(w, tx), out["posX"]))
-        put(w, out, "posY", jnp.where(sent, fixed(w, ty), out["posY"]))
-        out = placed(w, d, out, sent)
-    return out
+    teleport = maps.points(w, d, "teleport")
+    k = jnp.maximum(tp, 0)
+    tx, ty = teleport["dstX"][k], teleport["dstY"][k]
+    sent = arrived & (tp >= 0) & walkable(w, d, tx, ty)
+    put(w, out, "posX", jnp.where(sent, fixed(w, tx), out["posX"]))
+    put(w, out, "posY", jnp.where(sent, fixed(w, ty), out["posY"]))
+    return placed(w, d, out, sent)
 
 
 # --- phases 7 and 8 -----------------------------------------------------------------------------
